@@ -18,14 +18,63 @@ Electron, no cloud, no subscription.
 | AutoEQ / REW profile import and export | Implemented, 12 tests |
 | Presets, device matching, settings persistence | Implemented, 39 tests |
 | WH-1000XM5 measurement-based correction | Implemented, cross-checked against AutoEQ |
-| Core Audio process tap capture engine | **Not implemented** — architecture validated only |
-| SwiftUI window and menu bar | **Not implemented** |
-| Performance benchmarks on real hardware | **Not measured** |
+| Core Audio process tap capture engine | Implemented; **not yet proven end to end** — needs the macOS audio permission |
+| SwiftUI window, menu bar and settings | Implemented; runs, not yet exercised with live audio |
+| DSP cost on this machine | **Measured** — 0.149% of one core, worst case, at 48 kHz |
+| Round-trip latency, CPU and battery of the running app | **Not measured** |
 | Listening tests on real WH-1000XM5 | **Not performed** |
 
-93 automated tests pass. No audio has been processed through a real Core Audio
-tap yet, and no latency, CPU or battery figure has been measured. Any number in
-this repository that has not been measured is labelled as a target.
+93 automated tests pass. The DSP cost figure above was measured on this machine
+with `auraeq-bench`; see [Measured performance](#measured-performance). No audio
+has yet flowed through a real tap, because macOS grants the System Audio
+Recording permission only to a signed application bundle and that grant has not
+been given yet — so no latency figure, no end-to-end CPU figure and no listening
+result exists. Any number in this repository that has not been measured is
+labelled as a target.
+
+## Getting it running
+
+```bash
+Scripts/make-cert.sh     # once: prints how to create a local signing identity
+Scripts/bundle.sh        # builds and signs dist/AuraEQ.app
+open dist/AuraEQ.app
+```
+
+AuraEQ opens on a permission screen. Play something audible and press **Run the
+audio check**; allow the macOS prompt if one appears, then run the check again.
+The equaliser appears once capture has been confirmed.
+
+Why a bundle rather than `swift run`: macOS attaches the System Audio Recording
+permission to an application bundle's code signature, and a bare SwiftPM
+executable cannot hold it. Why a certificate: an ad-hoc signature differs on
+every build, so the permission would have to be granted again each time.
+
+### Development
+
+```bash
+swift build          # build everything
+Scripts/test.sh      # 93 tests
+swift run auraeq-bench            # environment, devices, measured DSP cost
+swift run auraeq-bench --capture  # live capture check, 10 seconds
+```
+
+## Measured performance
+
+Measured with `auraeq-bench` on an Apple M5, 16 GB, macOS 27.2.1. These are
+readings, not targets.
+
+| Case | CPU, as a share of one core |
+|---|---|
+| Bypassed (master off) | 0.033–0.069% |
+| 10-band graphic EQ, stereo, 48 kHz | ~0.08% |
+| 20 sections, stereo, 48 kHz (worst case) | 0.149% |
+| 20 sections, stereo, 96 kHz | 0.294% |
+
+Resident memory of the benchmark process: 12.9 MB.
+
+These cover the DSP kernel only — the part that runs on the audio thread. The
+interface, metering and the HAL's own overhead are not included, and are not
+measured yet.
 
 ## How it is meant to work
 

@@ -32,3 +32,4 @@ Scripts/local-*
 
 # Benchmarks that are machine-specific scratch output
 benchmarks/raw/
+dist/

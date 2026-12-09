@@ -178,6 +178,15 @@ public final class AudioEngine {
         }
     }
 
+    /// Current meter values, read without touching `halQueue`.
+    ///
+    /// The kernel's meter fields are naturally aligned scalars written by the audio
+    /// thread, so reading them from the main thread cannot tear. Going through the
+    /// HAL queue would be pointless indirection twenty times a second.
+    public func currentLevels() -> (input: LevelReading, output: LevelReading) {
+        kernel.levels()
+    }
+
     public func currentState(_ completion: @escaping (State) -> Void) {
         halQueue.async { completion(self.state) }
     }

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>AuraEQ</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.gurugetnm.auraeq</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>AuraEQ</string>
+	<key>CFBundleDisplayName</key>
+	<string>AuraEQ</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__BUILD__</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.2</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
+	<!-- Shown in the macOS permission prompt. Without this key the System Audio
+	     Recording permission cannot be granted at all: Core Audio creates the tap
+	     successfully and then never schedules a single IO cycle. -->
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>AuraEQ reads the audio your applications are playing so it can equalise it and hand it straight back to your output device. Nothing is recorded, saved or sent anywhere.</string>
+	<!-- AuraEQ does not use the microphone and does not request microphone access. -->
+</dict>
+</plist>

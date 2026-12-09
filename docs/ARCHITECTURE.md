@@ -139,6 +139,96 @@ All of the expensive work — `pow`, `sin`, `log10`, array allocation, peak
 searching for the automatic preamp — happens in `setConfiguration` on a normal
 thread. The audio thread only copies doubles.
 
+## ADR 6 — `ObservableObject`, not `@Observable`
+
+`@Observable` is the current idiom, and the `Observation` macro plugin is present
+in the Command Line Tools, so the model class itself would compile. The problem is
+owning it: a view holds an `@Observable` object in `@State`, and in this SDK
+`State` is declared twice — as the original `@propertyWrapper struct State<Value>`
+and as an `@attached(accessor)` macro. Swift resolves `@State var x = ...` to the
+macro, whose implementation lives in `SwiftUIMacros`, which ships only inside
+Xcode:
+
+```
+error: external macro implementation type 'SwiftUIMacros.StateMacro' could not be
+found for macro 'State()'; plugin for module 'SwiftUIMacros' not found
+```
+
+`@StateObject`, `@ObservedObject`, `@Binding`, `@Environment` and `@FocusState`
+are all still plain property wrappers, so `ObservableObject` with `@Published`
+compiles here and behaves identically for this app's purposes. Where a view needs
+a scrap of local state, it holds a one-field `ObservableObject` instead of a
+`@State` (see `TextBuffer`, `SheetState`, `DisclosureState`).
+
+The cost is `@Published` boilerplate and coarser invalidation: any change to
+`AppModel` redraws everything observing it, where `@Observable` would track
+per-property reads. At this UI's size that is not measurable. Revisit if the
+project moves to a full Xcode install.
+
+## ADR 7 — An application bundle is mandatory, and the signature must be stable
+
+The System Audio Recording permission is granted to a bundle, and macOS keys the
+grant to that bundle's code signature and `CFBundleIdentifier`. Two consequences:
+
+- SwiftPM's bare executable can never hold the permission, whatever is done to
+  it. `Scripts/bundle.sh` assembles `dist/AuraEQ.app` around the built binary with
+  an `Info.plist` carrying `NSAudioCaptureUsageDescription`.
+- An ad-hoc signature (`codesign -s -`) is a different signature on every build,
+  so the permission has to be granted again after each rebuild. A self-signed
+  code-signing certificate in the login keychain is free, needs no Apple
+  Developer account, and stays constant. `Scripts/make-cert.sh` checks for one and
+  prints the Keychain Access steps; `bundle.sh` uses it automatically when it
+  exists and falls back to ad-hoc with a warning when it does not.
+
+This machine has no code-signing identity at all
+(`security find-identity -v -p codesigning` → 0 valid identities), so the
+self-signed certificate is the path here.
+
+## Measured behaviour of an unpermitted tap
+
+Documented because it contradicts the common description, and because the whole
+permission flow is built on it.
+
+A low-level probe on this machine, as an unsigned command-line binary with no
+bundle, produced:
+
+```
+create tap: ok id=151
+tap format: ok
+  44100.0 Hz, 2 ch, flags 9, bits 32, bytesPerFrame 8
+create aggregate: ok id=152
+  agg rate=44100.0 buffer=512
+  agg streams: input=1 output=1
+create ioproc: ok
+device start: ok
+  t=1s calls=0 inBufs=0 outBufs=0 frames=0 nonZeroBlocks=0
+  ...
+  t=6s calls=0 inBufs=0 outBufs=0 frames=0 nonZeroBlocks=0
+```
+
+Every object is created, `AudioDeviceStart` returns `noErr`, and then **the IOProc
+is never invoked at all**. Not silence — no IO cycles.
+
+Two things follow. First, there is no error code to check for; the only signal is
+the absence of calls. Second, this is a *better* signal than silence would be: an
+aggregate device's IO cycle is driven by its clock device, so it runs whether or
+not anything is playing. `renderedFrames == 0` after a couple of seconds
+therefore means the permission is missing, and `renderedFrames > 0` with every
+block silent means capture works but nothing is playing. `AudioEngine.CaptureCheck`
+reports those as two distinct outcomes, and the app shows two different
+explanations.
+
+The grace period is 2 seconds, which is generous against the 512-frame /
+~11.6 ms buffer this device reports, and leaves room for a Bluetooth device to
+get going.
+
+Also measured, and worth recording because the fast path assumed otherwise: the
+tap's format on this machine is **interleaved** stereo float (`mFormatFlags` 9 =
+`kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked`, `mBytesPerFrame` 8), not the
+non-interleaved layout most sample code shows. `RenderContext` handles both,
+deciding per block from the buffer list it is handed rather than from an
+assumption made at setup time.
+
 ## Build and packaging
 
 An `.app` bundle is needed because `NSAudioCaptureUsageDescription` must be in

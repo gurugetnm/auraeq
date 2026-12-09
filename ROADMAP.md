@@ -36,60 +36,73 @@ made.
 
 93 tests, all passing.
 
-## Open decision — needed before Phase 2 can be finished
+### Phase 2 — Capture engine
+- Device-scoped process tap excluding AuraEQ's own process, private aggregate
+  device clocked by the real output device, one IOProc doing the filtering.
+- All HAL work on a dedicated serial queue; render callback touches only
+  preallocated state.
+- `mutedWhenTapped`, so audio returns by itself if AuraEQ dies.
+- Both interleaved and non-interleaved stream layouts handled.
+- Device-change observers with coalesced restart.
+- Permission state inferred from the absence of IO cycles — see
+  docs/ARCHITECTURE.md, "Measured behaviour of an unpermitted tap".
+- Not yet proven end to end: that needs the permission below.
 
-**Code signing.** Process taps need a stable signature for the System Audio
-Recording permission to persist. This machine has no identity. Pick one:
+### Phase 5 — Interface
+- Main window: output device and recognised-model header, master toggle,
+  frequency-response curve, ten-band graphic EQ, parametric editor, preamp with
+  headroom readout, preset picker with provenance, input and output meters,
+  clipping indicator, correction layer with its full provenance and caveats.
+- Menu bar item: device, state, quick toggle, preset list, open window, settings,
+  quit.
+- Settings: General, Devices, Diagnostics.
+- Permission screen shown in place of the equaliser until capture is confirmed.
 
-1. **Self-signed certificate** in Keychain Access — free, stable across
-   rebuilds, a few manual steps. Recommended for local use.
-2. **Ad-hoc** (`codesign -s -`) — zero setup, but expect to re-grant the
-   permission after every build.
-3. **Apple Developer ID** — paid, needed only for distributing to other Macs.
+### Phase 6 — Persistence
+- Settings and presets saved atomically; corrupt files recovered rather than
+  overwritten.
+- Per-device profiles, remembered preset, model override.
+- Preset create, duplicate, rename, delete, import and export.
+- Launch at login via `SMAppService`, reverting the toggle if registration fails.
 
-Phase 2 can be built and unit-tested without resolving this; it cannot be
-*verified end to end* without it.
+## Blocked on you — one step, then the engine can be verified end to end
+
+Everything up to the moment audio has to flow is built and tested. The last step
+needs a human, twice:
+
+1. **A stable signing identity.** Run `Scripts/make-cert.sh`; it prints the
+   Keychain Access steps for a free self-signed code-signing certificate named
+   "AuraEQ Local Signing", then re-run it to confirm. `Scripts/bundle.sh` picks it
+   up automatically. Without it the build is signed ad-hoc and macOS asks for the
+   audio permission again after every rebuild.
+2. **The System Audio Recording permission.** Build with `Scripts/bundle.sh`, open
+   `dist/AuraEQ.app`, play something audible, and press "Run the audio check". If
+   macOS prompts, allow it and run the check again.
+
+Until the check passes, the engine deliberately will not mute the tap, so the app
+shows the permission screen instead of the equaliser. Nothing about the DSP,
+presets, device detection or interface depends on this; only the live audio path
+does.
 
 ## Next
 
-### Phase 2 — Working capture, processing and playback
-The design is settled (ADR 1); this is implementation.
-- `ProcessTap`: create, configure, destroy, read `kAudioTapPropertyFormat`.
-- `AggregateDevice`: build the private aggregate (output device as sub-device and
-  clock, tap in the tap list), tear it down reliably.
-- `RealtimeRenderer`: the `AudioDeviceIOProc`, wiring the tap input through
-  `RealtimeEQKernel` to the output buffers.
-- **HAL setup must not run on the main thread** — creating an aggregate device
-  makes Core Audio call back into the process, and on the main queue the app
-  deadlocks. Use a dedicated serial queue.
-- First-run permission flow, which must confirm non-silent audio through an
-  **unmuted** tap before any muting tap is created (see CLAUDE.md rule 2).
-- Output-device change, sample-rate change and `coreaudiod` restart listeners.
-- Safe teardown on quit, and verification that force-quit restores audio.
+### Phase 7 — Reliability and real measurements
+- [ ] Bluetooth disconnect and reconnect while running.
+- [ ] Default output device changed while running.
+- [ ] Sleep and wake.
+- [ ] Sample-rate change while running.
+- [ ] `coreaudiod` restart (`sudo killall coreaudiod`) — needs your permission.
+- [ ] Measure real round-trip latency with a loopback recording, rather than
+      reporting the HAL's own number.
+- [ ] Measure CPU and memory of the running app, not just the DSP kernel.
+- [ ] Battery impact over a listening session.
 
-### Phase 5 — SwiftUI interface and menu bar
-Main window: output device, headphone status, master switch, interactive
-frequency-response graph, ten-band EQ, parametric editor, preamp, preset
-selector, level meters, clipping indicator. Menu bar: device, quick toggle,
-preset list, open window, settings, quit. Settings: launch at login, automatic
-detection, per-device profiles, restore preset, automatic preamp, diagnostics,
-import/export.
-
-Do not display a device state or a level that is not a real reading.
-
-### Phase 6 — Persistence and automatic switching
-Wire `SettingsStore`, `PresetLibrary` and `DeviceProfile` into the app; automatic
-profile switching on device change; launch at login via `SMAppService`.
-
-### Phase 7 — Benchmarking and reliability
-Fill in `Sources/AuraEQBench`. Measure and record real figures for idle CPU,
-active CPU, memory, added latency and battery. Work through
-`docs/MANUAL-TESTING.md` on real hardware. Targets (not claims): idle CPU < 1%,
-active < 3%, memory < 100 MB.
-
-### Phase 8 — Documentation, packaging, release
-`Scripts/bundle.sh` to assemble and sign `AuraEQ.app`; `Scripts/make-cert.sh` for
-the self-signed identity; release notes; packaging.
+### Phase 8 — Packaging and release
+- [ ] App icon.
+- [ ] A notarised build, if an Apple Developer account ever exists. Until then
+      the app is self-signed and Gatekeeper will need a right-click → Open on
+      another machine.
+- [ ] Tag 0.1.0 once the audio path is verified on hardware.
 
 ## Backlog
 - More headphone corrections, and an in-app AutoEQ profile browser.

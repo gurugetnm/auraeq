@@ -7,6 +7,17 @@ All notable changes to AuraEQ. Format follows
 ## [Unreleased]
 
 ### Added
+- `AuraEQAudio`: working capture engine — process tap, private aggregate device
+  and render callback, with device-change handling and coalesced restarts.
+- `AuraEQAudio`: permission detection based on whether macOS schedules any IO at
+  all, which is the only observable signal; reports "capture works", "capture
+  works but nothing was playing" and "blocked by permission" as distinct results.
+- `AuraEQApp`: SwiftUI interface — main window, menu bar item, three settings
+  tabs, and a permission screen that explains what macOS needs and why.
+- `Scripts/bundle.sh`, `Resources/Info.plist`: assembles and signs
+  `dist/AuraEQ.app` with `NSAudioCaptureUsageDescription`.
+- `Scripts/make-cert.sh`: checks for a stable local signing identity and prints
+  how to create one.
 - Repository scaffolding: Swift package with five targets, MIT licence, CI
   workflow, architecture and measurement documentation.
 - `AuraEQDSP`: Audio EQ Cookbook biquad designer for peak, low shelf, high
