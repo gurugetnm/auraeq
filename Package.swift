@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "AuraEQ",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("14.2")],
     products: [
         .executable(name: "AuraEQ", targets: ["AuraEQApp"]),
         .library(name: "AuraEQDSP", targets: ["AuraEQDSP"]),
@@ -51,8 +51,8 @@ let package = Package(
         // Headless benchmark/diagnostic harness. Reports measured numbers only.
         .executableTarget(
             name: "AuraEQBench",
-            dependencies: ["AuraEQDSP", "AuraEQCore"],
-            swiftSettings: [.swiftLanguageMode(.v6)]
+            dependencies: ["AuraEQDSP", "AuraEQCore", "AuraEQAudio"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
 
         .testTarget(

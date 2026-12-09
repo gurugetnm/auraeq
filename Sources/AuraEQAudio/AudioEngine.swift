@@ -1,0 +1,539 @@
+import Foundation
+import CoreAudio
+import AudioToolbox
+import AuraEQDSP
+import AuraEQCore
+
+/// Owns the capture-process-replay loop and everything that can go wrong with it.
+///
+/// ### Threading
+/// Every HAL call runs on `halQueue`, a dedicated serial queue. This is not a
+/// style choice: creating an aggregate device makes Core Audio call back into the
+/// process, and doing it on the main queue deadlocks the whole app. The render
+/// callback runs on Core Audio's own realtime thread and touches only
+/// `RenderContext`.
+///
+/// ### What it refuses to do
+/// It will not create a muting tap until audio has been observed arriving through
+/// an unmuted one. Without the System Audio Recording permission a tap is created
+/// successfully and then delivers digital silence for ever; muting the output on
+/// top of that gives a silent Mac with no visible cause and no error to show.
+public final class AudioEngine {
+
+    public enum State: Equatable, Sendable {
+        /// Not running. System audio is untouched.
+        case stopped
+        /// Starting up; audio is untouched until this completes.
+        case starting
+        /// Running and equalising.
+        case running
+        /// Running, but passing audio through unprocessed.
+        case bypassed
+        /// Could not start, or had to stop. System audio is untouched.
+        case failed(reason: String)
+
+        public var isActive: Bool {
+            switch self {
+            case .running, .bypassed: return true
+            case .stopped, .starting, .failed: return false
+            }
+        }
+    }
+
+    /// Why the engine cannot run, in terms that can be shown to a user.
+    public enum StartFailure: Error, LocalizedError, Equatable {
+        case noOutputDevice
+        case unsupportedSystemVersion
+        case permissionNotConfirmed
+        case tapCreationFailed(String)
+        case aggregateCreationFailed(String)
+        case ioProcFailed(String)
+        case deviceStartFailed(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .noOutputDevice:
+                return "There is no audio output device to equalise."
+            case .unsupportedSystemVersion:
+                return "AuraEQ needs macOS 14.2 or later, which is when Core Audio gained "
+                    + "process taps. There is no way to do this on an earlier version without "
+                    + "installing an audio driver."
+            case .permissionNotConfirmed:
+                return "AuraEQ has not yet confirmed that it can capture system audio. "
+                    + "Run the audio check in Settings first."
+            case .tapCreationFailed(let detail):
+                return "Could not create the audio tap: \(detail)"
+            case .aggregateCreationFailed(let detail):
+                return "Could not create the audio device: \(detail)"
+            case .ioProcFailed(let detail):
+                return "Could not install the audio callback: \(detail)"
+            case .deviceStartFailed(let detail):
+                return "Could not start audio: \(detail)"
+            }
+        }
+    }
+
+    /// A snapshot for the diagnostics panel. Every field is a reading, not an
+    /// estimate; anything unknown is nil rather than a plausible-looking number.
+    public struct Diagnostics: Sendable, Equatable {
+        public var state: State
+        public var outputDeviceName: String?
+        public var outputDeviceUID: String?
+        public var tapSampleRate: Double?
+        public var tapChannelCount: Int?
+        public var aggregateBufferFrames: UInt32?
+        /// Output latency the HAL reports for the aggregate, in frames.
+        public var reportedLatencyFrames: UInt32?
+        public var renderedFrames: UInt64
+        public var droppedBlocks: UInt64
+        public var consecutiveSilentBlocks: UInt64
+        public var hasReceivedAudio: Bool
+        public var clipEvents: UInt64
+
+        /// Reported latency in milliseconds, when the HAL gave us both a latency
+        /// and a sample rate. Nil otherwise — not zero.
+        public var reportedLatencyMilliseconds: Double? {
+            guard let frames = reportedLatencyFrames, let rate = tapSampleRate, rate > 0 else {
+                return nil
+            }
+            return Double(frames) / rate * 1_000.0
+        }
+    }
+
+    // MARK: - Configuration
+
+    private let halQueue = DispatchQueue(
+        label: "com.gurugetnm.auraeq.hal", qos: .userInitiated)
+    private let notificationQueue = DispatchQueue(
+        label: "com.gurugetnm.auraeq.hal.notifications", qos: .userInitiated)
+
+    private let kernel = RealtimeEQKernel()
+    private let renderContext: RenderContext
+
+    private var tap: ProcessTap?
+    private var aggregate: AggregateDevice?
+    private var ioProcID: AudioDeviceIOProcID?
+    private var isDeviceStarted = false
+
+    private var defaultDeviceListener: SystemAudioDevices.ListenerToken?
+    private var deviceListListener: SystemAudioDevices.ListenerToken?
+    private var sampleRateListener: SystemAudioDevices.ListenerToken?
+
+    private var currentDevice: AudioDeviceDescriptor?
+    private var pendingConfiguration: EQConfiguration = .flat
+    private var restartWorkItem: DispatchWorkItem?
+
+    /// Set once audio has been seen arriving through a tap. Persisted by the app so
+    /// the check is not repeated on every launch.
+    private var captureConfirmed: Bool
+
+    private var state: State = .stopped {
+        didSet {
+            guard state != oldValue else { return }
+            let newState = state
+            onStateChange?(newState)
+        }
+    }
+
+    /// Called on `halQueue` whenever the engine's state changes. The app is
+    /// responsible for hopping to the main actor.
+    public var onStateChange: ((State) -> Void)?
+    /// Called when the output device changes, so the app can switch profiles.
+    public var onOutputDeviceChange: ((AudioDeviceDescriptor?) -> Void)?
+
+    public init(captureConfirmed: Bool) {
+        self.captureConfirmed = captureConfirmed
+        self.renderContext = RenderContext(kernel: kernel)
+    }
+
+    deinit {
+        // Best effort. The real guarantee is the tap's mutedWhenTapped behaviour:
+        // once this process stops rendering, the mute releases by itself.
+        halQueue.sync { teardownLocked() }
+    }
+
+    public static var isSupportedSystem: Bool {
+        if #available(macOS 14.2, *) { return true }
+        return false
+    }
+
+    // MARK: - Public control
+    //
+    // All of these are asynchronous because every one of them ends in a HAL call
+    // that must not run on the caller's thread if that thread is the main one.
+
+    public func setCaptureConfirmed(_ confirmed: Bool) {
+        halQueue.async { self.captureConfirmed = confirmed }
+    }
+
+    /// Apply a configuration. Cheap and safe to call on every slider movement:
+    /// the coefficient design happens here, and the audio thread only copies.
+    public func apply(_ configuration: EQConfiguration) {
+        halQueue.async {
+            self.pendingConfiguration = configuration
+            self.kernel.setConfiguration(configuration)
+            if self.state.isActive {
+                self.state = configuration.isEnabled ? .running : .bypassed
+            }
+        }
+    }
+
+    public func currentState(_ completion: @escaping (State) -> Void) {
+        halQueue.async { completion(self.state) }
+    }
+
+    public func diagnostics(_ completion: @escaping (Diagnostics) -> Void) {
+        halQueue.async {
+            completion(Diagnostics(
+                state: self.state,
+                outputDeviceName: self.currentDevice?.name,
+                outputDeviceUID: self.currentDevice?.uid,
+                tapSampleRate: self.tap?.sampleRate,
+                tapChannelCount: self.tap?.channelCount,
+                aggregateBufferFrames: try? self.aggregate?.bufferFrameSize(),
+                reportedLatencyFrames: self.aggregate?.outputLatencyFrames(),
+                renderedFrames: self.renderContext.renderedFrames,
+                droppedBlocks: self.renderContext.droppedBlocks,
+                consecutiveSilentBlocks: self.renderContext.consecutiveSilentBlocks,
+                hasReceivedAudio: self.renderContext.hasReceivedAudio,
+                clipEvents: self.kernel.clipEvents
+            ))
+        }
+    }
+
+    /// Start equalising the current default output device.
+    public func start(completion: ((Result<Void, StartFailure>) -> Void)? = nil) {
+        halQueue.async {
+            let result = self.startLocked(muting: true)
+            completion?(result)
+        }
+    }
+
+    public func stop(completion: (() -> Void)? = nil) {
+        halQueue.async {
+            self.teardownLocked()
+            self.state = .stopped
+            completion?()
+        }
+    }
+
+    /// Install the listeners that keep the engine attached to the right device.
+    public func beginObservingDeviceChanges() {
+        halQueue.async { self.installListenersLocked() }
+    }
+
+    /// What a capture check found.
+    ///
+    /// The three cases are genuinely distinguishable, which was established by
+    /// measurement rather than assumed. Community write-ups describe a tap without
+    /// the System Audio Recording permission as "delivering silence"; what actually
+    /// happens on macOS 27.2 is that **the IOProc is never invoked at all**. The
+    /// tap is created, the aggregate is created, `AudioDeviceStart` returns
+    /// `noErr`, and then no IO cycle ever runs.
+    ///
+    /// That is a much more useful signal than silence, because an IO cycle happens
+    /// on the device's clock whether or not anything is playing. So:
+    ///
+    /// * no IO cycles at all  -> capture is blocked, which means the permission;
+    /// * IO cycles but silence -> capture works, nothing was playing;
+    /// * IO cycles with audio  -> capture works, confirmed end to end.
+    public enum CaptureCheck: Equatable, Sendable {
+        /// Audio arrived through the tap. Capture is confirmed.
+        case audioCaptured
+        /// The render callback ran, so capture works, but every block was silent.
+        /// Nothing was playing — this is not a permission problem.
+        case workingButNothingPlaying
+        /// The render callback never ran. The System Audio Recording permission has
+        /// not been granted to this application.
+        case blockedByPermission
+        /// The engine could not even be built.
+        case couldNotStart(StartFailure)
+    }
+
+    /// Check whether system audio capture actually works, using an **unmuted** tap.
+    ///
+    /// Unmuted deliberately: the user keeps hearing their audio normally throughout,
+    /// and nothing is recorded or written anywhere — the check only counts how many
+    /// IO cycles ran and whether any sample was non-zero.
+    public func verifyCapture(
+        timeout: TimeInterval = 8,
+        completion: @escaping (CaptureCheck) -> Void
+    ) {
+        halQueue.async {
+            self.teardownLocked()
+            let result = self.startLocked(muting: false)
+            if case .failure(let failure) = result {
+                self.teardownLocked()
+                self.state = .stopped
+                completion(.couldNotStart(failure))
+                return
+            }
+            let startedAt = Date()
+            self.pollForCapture(startedAt: startedAt, timeout: timeout) { outcome in
+                self.halQueue.async {
+                    self.teardownLocked()
+                    self.state = .stopped
+                    switch outcome {
+                    case .audioCaptured, .workingButNothingPlaying:
+                        self.captureConfirmed = true
+                    case .blockedByPermission, .couldNotStart:
+                        break
+                    }
+                    completion(outcome)
+                }
+            }
+        }
+    }
+
+    /// How long to let IO get going before concluding that none is running.
+    ///
+    /// A Bluetooth device can take a moment to produce its first cycle, and calling
+    /// that a permission failure would be wrong.
+    private static let ioGracePeriod: TimeInterval = 2.0
+
+    private func pollForCapture(
+        startedAt: Date,
+        timeout: TimeInterval,
+        completion: @escaping (CaptureCheck) -> Void
+    ) {
+        let elapsed = Date().timeIntervalSince(startedAt)
+        let ioIsRunning = renderContext.renderedFrames > 0
+
+        if renderContext.hasReceivedAudio {
+            completion(.audioCaptured)
+            return
+        }
+        // No IO at all once the grace period is up: the permission is the cause.
+        // There is no point waiting the rest of the timeout, because an IO cycle
+        // happens on the device's clock whether or not anything is playing.
+        if !ioIsRunning, elapsed >= AudioEngine.ioGracePeriod {
+            completion(.blockedByPermission)
+            return
+        }
+        if elapsed >= timeout {
+            completion(ioIsRunning ? .workingButNothingPlaying : .blockedByPermission)
+            return
+        }
+        halQueue.asyncAfter(deadline: .now() + 0.25) {
+            self.pollForCapture(startedAt: startedAt, timeout: timeout, completion: completion)
+        }
+    }
+
+    /// True when the engine has been started but the render callback has not run.
+    ///
+    /// Checked by the app a moment after starting: it is how a missing permission
+    /// is detected while the engine is live, not just during the explicit check.
+    public func isCaptureBlocked(_ completion: @escaping (Bool) -> Void) {
+        halQueue.async {
+            completion(self.state.isActive && self.renderContext.renderedFrames == 0)
+        }
+    }
+
+    // MARK: - Start and teardown (halQueue only)
+
+    private func startLocked(muting: Bool) -> Result<Void, StartFailure> {
+        guard AudioEngine.isSupportedSystem else {
+            state = .failed(reason: StartFailure.unsupportedSystemVersion.localizedDescription)
+            return .failure(.unsupportedSystemVersion)
+        }
+        if muting && !captureConfirmed {
+            // The rule this enforces: never mute what we cannot prove we can replace.
+            state = .failed(reason: StartFailure.permissionNotConfirmed.localizedDescription)
+            return .failure(.permissionNotConfirmed)
+        }
+
+        teardownLocked()
+        state = .starting
+
+        guard let device = SystemAudioDevices.defaultOutputDescriptor() else {
+            state = .failed(reason: StartFailure.noOutputDevice.localizedDescription)
+            return .failure(.noOutputDevice)
+        }
+        currentDevice = device
+
+        // Clear out anything a previous crash left registered.
+        AggregateDevice.destroyOrphans()
+
+        let excluded = AudioEngine.ownProcessObjectIDs()
+        let createdTap: ProcessTap
+        do {
+            createdTap = try ProcessTap(
+                deviceUID: device.uid,
+                excludedProcessObjectIDs: excluded,
+                muteBehaviour: muting ? .mutedWhenTapped : .unmuted
+            )
+        } catch {
+            state = .failed(reason: "\(error)")
+            return .failure(.tapCreationFailed("\(error)"))
+        }
+        tap = createdTap
+
+        let tapUID: String
+        do {
+            tapUID = try createdTap.readTapUID()
+        } catch {
+            teardownLocked()
+            state = .failed(reason: "\(error)")
+            return .failure(.tapCreationFailed("\(error)"))
+        }
+
+        let createdAggregate: AggregateDevice
+        do {
+            createdAggregate = try AggregateDevice(outputDeviceUID: device.uid, tapUID: tapUID)
+        } catch {
+            teardownLocked()
+            state = .failed(reason: "\(error)")
+            return .failure(.aggregateCreationFailed("\(error)"))
+        }
+        aggregate = createdAggregate
+
+        // Design the filters for the rate the tap actually reports, not the rate
+        // the device claimed before the tap existed.
+        kernel.prepare(
+            sampleRate: createdTap.sampleRate,
+            channelCount: createdTap.channelCount
+        )
+        kernel.setConfiguration(pendingConfiguration)
+        renderContext.resetCounters()
+
+        // unowned(unsafe) so the callback does no reference counting. The context
+        // outlives every callback because it is torn down only after
+        // AudioDeviceStop has returned.
+        unowned(unsafe) let context = renderContext
+        var procID: AudioDeviceIOProcID?
+        let ioStatus = AudioDeviceCreateIOProcIDWithBlock(
+            &procID,
+            createdAggregate.deviceID,
+            nil   // nil: run the block directly on Core Audio's realtime thread
+        ) { _, inputData, _, outputData, _ in
+            context.render(input: inputData, output: outputData)
+        }
+        guard ioStatus == noErr, let procID else {
+            teardownLocked()
+            let detail = HALError(status: ioStatus,
+                                  operation: "AudioDeviceCreateIOProcIDWithBlock").description
+            state = .failed(reason: detail)
+            return .failure(.ioProcFailed(detail))
+        }
+        ioProcID = procID
+
+        let startStatus = AudioDeviceStart(createdAggregate.deviceID, procID)
+        guard startStatus == noErr else {
+            teardownLocked()
+            let detail = HALError(status: startStatus, operation: "AudioDeviceStart").description
+            state = .failed(reason: detail)
+            return .failure(.deviceStartFailed(detail))
+        }
+        isDeviceStarted = true
+
+        installSampleRateListenerLocked(deviceUID: device.uid)
+        state = pendingConfiguration.isEnabled ? .running : .bypassed
+        return .success(())
+    }
+
+    /// Tear everything down, in the reverse of the order it was built.
+    ///
+    /// Stopping the device before destroying the IOProc, and destroying the
+    /// aggregate before the tap, is what keeps Core Audio from calling into
+    /// freed memory. Each step is independently safe to repeat.
+    private func teardownLocked() {
+        sampleRateListener = nil
+        if let aggregate, let ioProcID {
+            if isDeviceStarted { AudioDeviceStop(aggregate.deviceID, ioProcID) }
+            AudioDeviceDestroyIOProcID(aggregate.deviceID, ioProcID)
+        }
+        isDeviceStarted = false
+        ioProcID = nil
+        aggregate?.destroy()
+        aggregate = nil
+        tap?.destroy()
+        tap = nil
+    }
+
+    /// The audio process objects belonging to this process, which must be excluded
+    /// from the tap or AuraEQ captures its own output and feeds back.
+    ///
+    /// Returns an empty array if the HAL has no process object for us yet, which it
+    /// will not until we have done audio IO. That is the chicken-and-egg case: on
+    /// the very first start there is nothing to exclude, because we have not
+    /// produced audio yet, so there is nothing of ours in the tap either.
+    private static func ownProcessObjectIDs() -> [AudioObjectID] {
+        guard let objectID = SystemAudioDevices.processObjectID(forPID: getpid()) else { return [] }
+        return [objectID]
+    }
+
+    // MARK: - Device change handling
+
+    private func installListenersLocked() {
+        guard defaultDeviceListener == nil else { return }
+        defaultDeviceListener = try? SystemAudioDevices.observeDefaultOutputDevice(
+            queue: notificationQueue
+        ) { [weak self] in
+            self?.handleDeviceTopologyChange()
+        }
+        deviceListListener = try? SystemAudioDevices.observeDeviceList(
+            queue: notificationQueue
+        ) { [weak self] in
+            self?.handleDeviceTopologyChange()
+        }
+    }
+
+    private func installSampleRateListenerLocked(deviceUID: String) {
+        guard let deviceID = SystemAudioDevices.deviceID(forUID: deviceUID) else { return }
+        sampleRateListener = try? SystemAudioDevices.observeSampleRate(
+            deviceID: deviceID,
+            queue: notificationQueue
+        ) { [weak self] in
+            // A rate change invalidates every filter coefficient, so the only
+            // correct response is to rebuild on the new rate.
+            self?.scheduleRestart(reason: "sample rate changed")
+        }
+    }
+
+    private func handleDeviceTopologyChange() {
+        halQueue.async {
+            let newDevice = SystemAudioDevices.defaultOutputDescriptor()
+            let changed = newDevice?.uid != self.currentDevice?.uid
+            if changed {
+                self.onOutputDeviceChange?(newDevice)
+            }
+            guard self.state.isActive || self.state == .starting else {
+                self.currentDevice = newDevice
+                return
+            }
+            if changed {
+                self.scheduleRestart(reason: "output device changed")
+            }
+        }
+    }
+
+    /// Rebuild the engine shortly, coalescing bursts of notifications.
+    ///
+    /// A Bluetooth headphone connecting produces several property changes in quick
+    /// succession, and a device that is mid-connection often refuses to be tapped.
+    /// Waiting out the burst is the difference between reconnecting cleanly and
+    /// failing three times on the way.
+    private func scheduleRestart(reason: String) {
+        restartWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.teardownLocked()
+            let result = self.startLocked(muting: true)
+            if case .failure = result {
+                // Retry once more after a longer pause: a Bluetooth device can take
+                // a second or two to become tappable after it appears.
+                self.halQueue.asyncAfter(deadline: .now() + 1.5) {
+                    _ = self.startLocked(muting: true)
+                }
+            }
+        }
+        restartWorkItem = item
+        halQueue.asyncAfter(deadline: .now() + 0.4, execute: item)
+    }
+
+    /// Restart the engine, for example after waking from sleep or a `coreaudiod`
+    /// restart. Safe to call when it is already stopped.
+    public func restart() {
+        halQueue.async { self.scheduleRestart(reason: "external request") }
+    }
+}
