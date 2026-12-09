@@ -25,8 +25,10 @@ do with this project — ignore it here.
    run, say it was not run. Targets are labelled as targets. This applies to
    README badges, docs and commit messages.
 2. **Never create a muting process tap before audio has been confirmed
-   flowing.** Without the TCC permission a tap succeeds and delivers silence
-   forever; muting on top of that is a silent Mac with no visible cause.
+   flowing.** Measured on this machine: without the TCC permission every object
+   is created, `AudioDeviceStart` returns `noErr`, and then the IOProc is never
+   called at all — not silence, no IO. Muting on top of that is a silent Mac with
+   no visible cause. `AudioEngine` refuses to mute until `captureConfirmed`.
 3. **Nothing in a render callback may allocate, lock-and-wait, log, or call
    Foundation.** Expensive work goes in `setConfiguration` on a normal thread.
    `os_unfair_lock_trylock` only.
@@ -54,9 +56,23 @@ in `AuraEQAudio`.
 
 ## State
 
-93 tests pass (`./Scripts/test.sh`). DSP, presets, corrections, import/export,
-device matching and persistence are implemented. The Core Audio engine and the
-SwiftUI app are not. See `ROADMAP.md` for what is next and why.
+104 tests pass (`./Scripts/test.sh`). DSP, presets, corrections, import/export,
+device matching, persistence, the Core Audio capture engine and the SwiftUI app
+are all implemented.
+
+**No audio has flowed through a real tap yet.** That is the one thing blocking
+Phase 7, and it needs a human: macOS grants the System Audio Recording permission
+only to a signed application bundle. Build with `Scripts/bundle.sh`, open
+`dist/AuraEQ.app`, and run the in-app audio check. Until it passes, the app shows
+the permission screen instead of the equaliser, by design.
+
+Two constraints that followed from having no Xcode, both easy to trip over again:
+`@State` is a macro whose plugin ships only with Xcode, so the app uses
+`ObservableObject` / `@StateObject` (ADR 6); and the permission is keyed to the
+bundle's code signature, so an ad-hoc signature means re-granting it after every
+rebuild (`Scripts/make-cert.sh`, ADR 7).
+
+See `ROADMAP.md` for what is next and why.
 
 Keep `ROADMAP.md` current — it is how the next session picks up without
 re-deriving the architecture.
