@@ -1,0 +1,34 @@
+# Build artifacts
+.build/
+build/
+dist/
+*.o
+*.dSYM/
+AuraEQ.app/
+*.dmg
+*.zip
+
+# SwiftPM
+Package.resolved
+.swiftpm/
+
+# Xcode
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# macOS
+.DS_Store
+._*
+
+# Local / secret
+*.p12
+*.cer
+*.mobileprovision
+.env
+.env.local
+Scripts/local-*
+
+# Benchmarks that are machine-specific scratch output
+benchmarks/raw/

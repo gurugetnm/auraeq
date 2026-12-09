@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Report toolchain
+        run: |
+          sw_vers
+          swift --version
+          xcodebuild -version || true
+
+      - name: Build (debug)
+        run: swift build --build-tests
+
+      - name: Test
+        # Scripts/test.sh loads the swift-testing macro plugin explicitly when the
+        # toolchain does not register it. On a runner with full Xcode it is a
+        # transparent wrapper around `swift test`.
+        run: ./Scripts/test.sh
+
+      - name: Build (release)
+        run: swift build -c release
+
+  lint:
+    name: Documentation and hygiene
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Required files are present
+        run: |
+          set -e
+          for file in README.md LICENSE CHANGELOG.md ROADMAP.md CLAUDE.md \
+                      docs/ARCHITECTURE.md docs/MEASUREMENTS.md \
+                      docs/LIMITATIONS.md docs/MANUAL-TESTING.md; do
+            test -f "$file" || { echo "missing $file"; exit 1; }
+          done
+
+      - name: No build artifacts committed
+        run: |
+          set -e
+          if git ls-files | grep -E '^(\.build/|.*\.app/|.*\.dmg$)'; then
+            echo "build artifacts are committed"; exit 1
+          fi
+
+      - name: No signing material committed
+        run: |
+          set -e
+          if git ls-files | grep -E '\.(p12|cer|mobileprovision)$'; then
+            echo "signing material is committed"; exit 1
+          fi
