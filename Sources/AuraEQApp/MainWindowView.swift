@@ -38,6 +38,10 @@ struct MainWindowView: View {
                 )
                 .frame(height: 180)
 
+                if let reason = model.deviceDecisionReason {
+                    InfoBanner(text: reason, symbol: "headphones")
+                }
+
                 if let note = model.correctionSuppressionNote {
                     InfoBanner(text: note, symbol: "info.circle")
                 }

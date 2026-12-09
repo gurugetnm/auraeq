@@ -16,7 +16,7 @@ Electron, no cloud, no subscription.
 | DSP engine (biquad designer, cascade, realtime kernel) | Implemented, 54 tests |
 | Automatic preamp and clipping protection | Implemented, tested |
 | AutoEQ / REW profile import and export | Implemented, 12 tests |
-| Presets, device matching, settings persistence | Implemented, 39 tests |
+| Presets, device matching, settings persistence | Implemented, 50 tests |
 | WH-1000XM5 measurement-based correction | Implemented, cross-checked against AutoEQ |
 | Core Audio process tap capture engine | Implemented; **not yet proven end to end** — needs the macOS audio permission |
 | SwiftUI window, menu bar and settings | Implemented; runs, not yet exercised with live audio |
@@ -24,7 +24,7 @@ Electron, no cloud, no subscription.
 | Round-trip latency, CPU and battery of the running app | **Not measured** |
 | Listening tests on real WH-1000XM5 | **Not performed** |
 
-93 automated tests pass. The DSP cost figure above was measured on this machine
+104 automated tests pass. The DSP cost figure above was measured on this machine
 with `auraeq-bench`; see [Measured performance](#measured-performance). No audio
 has yet flowed through a real tap, because macOS grants the System Audio
 Recording permission only to a signed application bundle and that grant has not
@@ -53,7 +53,7 @@ every build, so the permission would have to be granted again each time.
 
 ```bash
 swift build          # build everything
-Scripts/test.sh      # 93 tests
+Scripts/test.sh      # 104 tests
 swift run auraeq-bench            # environment, devices, measured DSP cost
 swift run auraeq-bench --capture  # live capture check, 10 seconds
 ```

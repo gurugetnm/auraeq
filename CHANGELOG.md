@@ -7,6 +7,10 @@ All notable changes to AuraEQ. Format follows
 ## [Unreleased]
 
 ### Added
+- `AuraEQCore`: `DeviceActivationPolicy`, the pure decision function for what
+  happens when the output device changes — automatic correction activation on a
+  recognised headphone, bypass on an unrecognised one, and a hard rule that a
+  preset measured for one headphone is never carried over to another. 11 tests.
 - `AuraEQAudio`: working capture engine — process tap, private aggregate device
   and render callback, with device-change handling and coalesced restarts.
 - `AuraEQAudio`: permission detection based on whether macOS schedules any IO at

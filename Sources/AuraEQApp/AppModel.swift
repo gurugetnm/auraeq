@@ -51,6 +51,10 @@ final class AppModel: ObservableObject {
     /// user is currently dragging, so the graph can mark it.
     @Published var highlightedFrequency: Double?
 
+    /// Why AuraEQ changed what it was doing when the output device last changed.
+    /// Shown in the window, so an automatic switch is never silent.
+    @Published var deviceDecisionReason: String?
+
     private let store = SettingsStore()
     private let engine: AudioEngine
     private var levelTimer: Timer?
@@ -435,22 +439,39 @@ final class AppModel: ObservableObject {
         )
         availableDevices = SystemAudioDevices.outputDevices()
 
-        guard let device else { return }
-
-        if settings.usePerDeviceProfiles, let profile = settings.deviceProfiles[device.uid] {
-            if let presetID = profile.presetID, library.preset(id: presetID) != nil {
-                settings.selectedPresetID = presetID
-            }
-            settings.eqEnabled = profile.eqEnabled
-        } else if settings.bypassOnUnknownDevice && deviceState.recognisedModelKey == nil {
+        guard let device else {
             settings.eqEnabled = false
+            applyConfiguration()
+            return
         }
 
-        // A headphone-specific preset must not stay selected on a device it was not
-        // measured for: that would apply one headphone's correction to another.
-        if let key = selectedPreset.headphoneModelKey, key != deviceState.recognisedModelKey {
-            settings.selectedPresetID = BuiltInPresets.Identifier.flat
+        let decision = DeviceActivationPolicy.decide(DeviceActivationPolicy.Input(
+            device: device,
+            recognisedModelKey: deviceState.recognisedModelKey,
+            profile: settings.usePerDeviceProfiles ? settings.deviceProfiles[device.uid] : nil,
+            currentPresetID: settings.selectedPresetID,
+            currentPresetModelKey: settings.selectedPresetID
+                .flatMap { library.preset(id: $0) }?.headphoneModelKey,
+            currentPresetExists: settings.selectedPresetID
+                .map { library.preset(id: $0) != nil } ?? false,
+            eqEnabled: settings.eqEnabled,
+            usePerDeviceProfiles: settings.usePerDeviceProfiles,
+            bypassOnUnknownDevice: settings.bypassOnUnknownDevice,
+            correctionAvailable: activeCorrection != nil
+        ))
+
+        if let presetID = decision.presetID, library.preset(id: presetID) != nil {
+            settings.selectedPresetID = presetID
         }
+        settings.eqEnabled = decision.eqEnabled
+        if let apply = decision.applyCorrection {
+            var profile = settings.deviceProfiles[device.uid]
+                ?? DeviceProfile(deviceUID: device.uid, deviceName: device.name)
+            profile.applyHeadphoneCorrection = apply
+            settings.deviceProfiles[device.uid] = profile
+        }
+        deviceDecisionReason = decision.reason
+
         applyConfiguration()
     }
 
