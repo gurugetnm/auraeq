@@ -42,6 +42,7 @@ public final class ProcessTap {
     public let uid: String
     public let deviceUID: String
     public let muteBehaviour: MuteBehaviour
+    public let excludedProcessCount: Int
 
     /// The format the tap will deliver, read back from the tap itself rather than
     /// assumed. A device-scoped tap matches its device's stream, and that is not
@@ -69,6 +70,7 @@ public final class ProcessTap {
     ) throws {
         self.deviceUID = deviceUID
         self.muteBehaviour = muteBehaviour
+        self.excludedProcessCount = excludedProcessObjectIDs.count
 
         let description = CATapDescription(
             excludingProcesses: excludedProcessObjectIDs,

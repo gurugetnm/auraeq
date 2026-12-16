@@ -401,12 +401,12 @@ final class AppModel: ObservableObject {
                 self.captureCheckInProgress = false
                 self.captureCheckResult = result
                 switch result {
-                case .audioCaptured, .workingButNothingPlaying:
+                case .audioCaptured:
                     self.settings.audioCapturePermissionConfirmed = true
                     self.captureBlocked = false
                     self.persist()
                     self.startEngine()
-                case .blockedByPermission, .couldNotStart:
+                case .workingButNothingPlaying, .blockedByPermission, .couldNotStart:
                     self.settings.audioCapturePermissionConfirmed = false
                     self.persist()
                 }

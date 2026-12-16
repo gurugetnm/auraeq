@@ -35,6 +35,13 @@ final class RenderContext: @unchecked Sendable {
     private(set) var droppedBlocks: UInt64 = 0
     private(set) var lastBlockFrames: UInt32 = 0
 
+    /// Whether processed audio is written to the output device.
+    ///
+    /// False for the capture check, which uses an *unmuted* tap: the original audio
+    /// is still playing, so writing the processed copy as well would play it twice,
+    /// a few milliseconds apart. Set only while the device is stopped.
+    var outputEnabled = true
+
     init(kernel: RealtimeEQKernel, maxChannels: Int = 8, maxFramesPerBlock: Int = 8_192) {
         self.kernel = kernel
         self.maxChannels = maxChannels
@@ -185,6 +192,12 @@ final class RenderContext: @unchecked Sendable {
                    let source = outputBuffers[channels - 1].mData {
                     memcpy(destination, source, frameCount * MemoryLayout<Float>.size)
                 }
+            }
+        }
+
+        if !outputEnabled {
+            for buffer in outputBuffers {
+                if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
             }
         }
 

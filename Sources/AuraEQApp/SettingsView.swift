@@ -345,8 +345,8 @@ struct PermissionView: View {
 
     private func isGood(_ result: AudioEngine.CaptureCheck) -> Bool {
         switch result {
-        case .audioCaptured, .workingButNothingPlaying: return true
-        case .blockedByPermission, .couldNotStart: return false
+        case .audioCaptured: return true
+        case .workingButNothingPlaying, .blockedByPermission, .couldNotStart: return false
         }
     }
 
@@ -355,8 +355,9 @@ struct PermissionView: View {
         case .audioCaptured:
             return "Audio arrived through the tap. AuraEQ is ready."
         case .workingButNothingPlaying:
-            return "Capture works — the audio callback ran — but nothing audible was playing, "
-                + "so AuraEQ could not confirm it end to end. It will start anyway."
+            return "The audio callback ran, but nothing audible was playing, so AuraEQ could "
+                + "not confirm it end to end. AuraEQ only switches on once it has seen real "
+                + "audio arrive: play something and run the check again."
         case .blockedByPermission:
             return "The audio callback never ran, which is what a missing System Audio "
                 + "Recording permission looks like: macOS reports no error, it simply never "

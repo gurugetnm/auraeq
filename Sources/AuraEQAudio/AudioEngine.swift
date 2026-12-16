@@ -49,6 +49,7 @@ public final class AudioEngine {
         case aggregateCreationFailed(String)
         case ioProcFailed(String)
         case deviceStartFailed(String)
+        case ownProcessNotExcludable
 
         public var errorDescription: String? {
             switch self {
@@ -69,6 +70,10 @@ public final class AudioEngine {
                 return "Could not install the audio callback: \(detail)"
             case .deviceStartFailed(let detail):
                 return "Could not start audio: \(detail)"
+            case .ownProcessNotExcludable:
+                return "Core Audio has no process object for AuraEQ yet, so AuraEQ cannot "
+                    + "leave its own output out of the tap. Starting anyway would feed its "
+                    + "output back into itself, so it has not started."
             }
         }
     }
@@ -89,6 +94,12 @@ public final class AudioEngine {
         public var consecutiveSilentBlocks: UInt64
         public var hasReceivedAudio: Bool
         public var clipEvents: UInt64
+        /// How many of this process's audio objects the current tap excludes.
+        /// Must be at least 1 while muting, or AuraEQ would capture itself.
+        public var excludedProcessCount: Int?
+        /// Whether the current tap mutes the original audio (equalising) or not
+        /// (the capture check).
+        public var tapIsMuting: Bool?
 
         /// Reported latency in milliseconds, when the HAL gave us both a latency
         /// and a sample rate. Nil otherwise — not zero.
@@ -205,7 +216,9 @@ public final class AudioEngine {
                 droppedBlocks: self.renderContext.droppedBlocks,
                 consecutiveSilentBlocks: self.renderContext.consecutiveSilentBlocks,
                 hasReceivedAudio: self.renderContext.hasReceivedAudio,
-                clipEvents: self.kernel.clipEvents
+                clipEvents: self.kernel.clipEvents,
+                excludedProcessCount: self.tap?.excludedProcessCount,
+                tapIsMuting: self.tap.map { $0.muteBehaviour == .mutedWhenTapped }
             ))
         }
     }
@@ -282,11 +295,12 @@ public final class AudioEngine {
                 self.halQueue.async {
                     self.teardownLocked()
                     self.state = .stopped
-                    switch outcome {
-                    case .audioCaptured, .workingButNothingPlaying:
+                    // Only real, non-silent audio confirms capture. IO cycles with
+                    // nothing but zeros were measured to mean "nothing playing" on an
+                    // unsigned binary, but that is not proof the permission is held,
+                    // and the cost of being wrong is a silent Mac.
+                    if outcome == .audioCaptured {
                         self.captureConfirmed = true
-                    case .blockedByPermission, .couldNotStart:
-                        break
                     }
                     completion(outcome)
                 }
@@ -364,6 +378,13 @@ public final class AudioEngine {
         AggregateDevice.destroyOrphans()
 
         let excluded = AudioEngine.ownProcessObjectIDs()
+        if muting && excluded.isEmpty {
+            // Measured on macOS 27.3: the process object exists from the first HAL
+            // call, so this should never trigger. If it ever does, a muting tap that
+            // includes our own output is a feedback loop; refuse instead.
+            state = .failed(reason: StartFailure.ownProcessNotExcludable.localizedDescription)
+            return .failure(.ownProcessNotExcludable)
+        }
         let createdTap: ProcessTap
         do {
             createdTap = try ProcessTap(
@@ -404,6 +425,9 @@ public final class AudioEngine {
         )
         kernel.setConfiguration(pendingConfiguration)
         renderContext.resetCounters()
+        // Only a muting tap may write to the output: with an unmuted one the
+        // original audio is still playing and the user would hear it twice.
+        renderContext.outputEnabled = muting
 
         // unowned(unsafe) so the callback does no reference counting. The context
         // outlives every callback because it is torn down only after
