@@ -55,8 +55,13 @@ if [ -z "$IDENTITY" ]; then
         | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)"
 fi
 if [ -z "$IDENTITY" ]; then
-    IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
-        | sed -n 's/.*"\(AuraEQ Local Signing\)".*/\1/p' | head -1)"
+    # The local identity is a self-signed root, so `find-identity -v` hides it
+    # (CSSMERR_TP_NOT_TRUSTED). Trust is irrelevant here: codesign signs with it,
+    # and TCC keys the permission to the designated requirement, which pins the
+    # certificate's hash. Sign by hash so a duplicate certificate cannot make the
+    # choice ambiguous.
+    IDENTITY="$(security find-identity -p codesigning 2>/dev/null \
+        | awk '/"AuraEQ Local Signing"/ { print $2; exit }')"
 fi
 
 if [ -n "$IDENTITY" ]; then

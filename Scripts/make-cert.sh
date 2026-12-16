@@ -14,9 +14,18 @@ set -euo pipefail
 
 NAME="AuraEQ Local Signing"
 
-if security find-identity -v -p codesigning 2>/dev/null | grep -q "$NAME"; then
+# No -v: a self-signed root is reported as CSSMERR_TP_NOT_TRUSTED and `-v` hides
+# it, even though codesign can sign with it and the signature is stable. Marking
+# it trusted is not needed and would add a root to your trust settings.
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$NAME\""; then
     echo "The '$NAME' identity already exists:"
-    security find-identity -v -p codesigning | grep "$NAME"
+    security find-identity -p codesigning | grep "\"$NAME\"" | sort -u
+    COUNT="$(security find-identity -p codesigning | grep "\"$NAME\"" | awk '{print $2}' | sort -u | wc -l | tr -d ' ')"
+    if [ "$COUNT" -gt 1 ]; then
+        echo
+        echo "WARNING: $COUNT certificates share this name. bundle.sh uses the first."
+        echo "Delete the extras in Keychain Access so the signature stays the same."
+    fi
     echo
     echo "Scripts/bundle.sh will use it automatically."
     exit 0
