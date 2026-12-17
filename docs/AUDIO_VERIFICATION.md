@@ -80,3 +80,21 @@ the case most likely to expose limiting and has not been tried specifically.
 The limiter reduced gain by more than 0.1 dB in 4 blocks over the sweep; clip
 events 0; dropped blocks 0. Live loudness differs from the offline estimate
 because each preset was probed on a different 1.5 s of a different passage.
+
+## Quit and crash leave system audio playing (2026-12-17)
+
+With music playing and AuraEQ running its muting tap (`tapIsMuting` true, audio
+flowing):
+
+| Exit | How | Result |
+|---|---|---|
+| Crash | `kill -9` on the app process | Music kept playing on the XM5, confirmed by ear by the user |
+| Normal quit | `osascript -e 'quit app "AuraEQ"'` (same path as the Quit menu) | Process gone within 0.25 s; music kept playing, confirmed by ear |
+
+After the crash, the HAL reported the XM5 as the default output, still running,
+device mute off. AuraEQ's tap and aggregate device are private, so other processes
+cannot list them; the confirmation that nothing stayed muted is by ear, not by
+enumeration. Mechanism: the tap and aggregate are owned by the AuraEQ process, and
+coreaudiod destroys them when that process dies.
+
+Not yet tested: a quit during sleep, or while the output device is changing.
