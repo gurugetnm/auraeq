@@ -53,7 +53,13 @@ At the music's real level (peak −4.7 dBFS) no preset was limited by more than 
 in any block. Zero clip events in every run.
 
 These are offline runs of the real kernel on real recorded audio, not a listening
-test. Whether limiting at those depths is audible has not been judged by ear yet.
+test.
+
+**Listening check (2026-12-17).** The user compared presets against Flat on the
+XM5 with their own music after the change and reported that they "sound right":
+no longer quieter than Flat, no audible limiting. One listener, one session, own
+music; not a blind test. Loud, heavily mastered material at high bass boost is
+the case most likely to expose limiting and has not been tried specifically.
 
 **Live check after the change** (rebuilt, signed bundle; Spotify):
 
