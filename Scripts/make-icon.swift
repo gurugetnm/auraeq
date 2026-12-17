@@ -131,7 +131,7 @@ let sizes: [(String, Int)] = [
 for (name, pixels) in sizes {
     try render(pixels: pixels).write(to: iconset.appendingPathComponent("icon_\(name).png"))
 }
-let preview = root.appendingPathComponent("docs/images/app-icon.png")
+let preview = root.appendingPathComponent("docs/assets/app-icon.png")
 try FileManager.default.createDirectory(at: preview.deletingLastPathComponent(), withIntermediateDirectories: true)
 try render(pixels: 512).write(to: preview)
 
