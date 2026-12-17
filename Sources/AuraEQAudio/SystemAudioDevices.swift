@@ -118,6 +118,20 @@ public enum SystemAudioDevices {
     /// The audio process object for a process id, used to exclude AuraEQ from its
     /// own tap. Returns nil until the process has actually done audio IO, because
     /// the HAL has no process object for it before then.
+    /// Audio process objects whose bundle identifier is `bundleID`.
+    ///
+    /// Used to leave *every* AuraEQ process out of the tap, not just this one. If
+    /// two copies ever run at once, each excluding only itself, each captures the
+    /// other's processed output: double equalisation at best, a feedback loop at
+    /// worst. That was observed on 2026-12-17 after a relaunch raced a slow quit.
+    public static func processObjectIDs(bundleID: String) -> [AudioObjectID] {
+        guard let ids = try? HALObject.system.readArray(
+            kAudioHardwarePropertyProcessObjectList, of: AudioObjectID.self) else { return [] }
+        return ids.filter {
+            (try? HALObject($0).readString(kAudioProcessPropertyBundleID)) == bundleID
+        }
+    }
+
     public static func processObjectID(forPID pid: pid_t) -> AudioObjectID? {
         var address = HALObject.address(kAudioHardwarePropertyTranslatePIDToProcessObject)
         var inputPID = pid

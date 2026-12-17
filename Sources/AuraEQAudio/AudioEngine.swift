@@ -100,6 +100,9 @@ public final class AudioEngine {
         /// Whether the current tap mutes the original audio (equalising) or not
         /// (the capture check).
         public var tapIsMuting: Bool?
+        /// Seconds from starting the device to its first IO cycle (to within
+        /// the 50 ms the start-up check polls at). Nil until IO has run.
+        public var firstIOLatency: TimeInterval?
 
         /// Reported latency in milliseconds, when the HAL gave us both a latency
         /// and a sample rate. Nil otherwise — not zero.
@@ -198,6 +201,12 @@ public final class AudioEngine {
         kernel.levels()
     }
 
+    /// Clip events counted by the kernel, read without touching `halQueue`, for
+    /// the same reason as `currentLevels`.
+    public func currentClipEventCount() -> UInt64 {
+        kernel.clipEvents
+    }
+
     public func currentState(_ completion: @escaping (State) -> Void) {
         halQueue.async { completion(self.state) }
     }
@@ -218,7 +227,8 @@ public final class AudioEngine {
                 hasReceivedAudio: self.renderContext.hasReceivedAudio,
                 clipEvents: self.kernel.clipEvents,
                 excludedProcessCount: self.tap?.excludedProcessCount,
-                tapIsMuting: self.tap.map { $0.muteBehaviour == .mutedWhenTapped }
+                tapIsMuting: self.tap.map { $0.muteBehaviour == .mutedWhenTapped },
+                firstIOLatency: self.firstIOLatency
             ))
         }
     }
@@ -312,7 +322,20 @@ public final class AudioEngine {
     ///
     /// A Bluetooth device can take a moment to produce its first cycle, and calling
     /// that a permission failure would be wrong.
-    private static let ioGracePeriod: TimeInterval = 2.0
+    ///
+    /// 2 s was too short in practice: see `ioStartTimeout`.
+    private static let ioGracePeriod: TimeInterval = 6.0
+
+    /// How long a started engine may go without its first IO cycle before it is
+    /// treated as blocked. A Bluetooth output that was just released by another
+    /// client can take several seconds to resume; a muting tap whose IO has not
+    /// started mutes nothing, so waiting is safe.
+    public static let ioStartTimeout: TimeInterval = 8.0
+
+    /// Seconds from `AudioDeviceStart` to the first IO cycle of the current
+    /// engine, once it has happened. Recorded for the diagnostics.
+    private var deviceStartedAt: Date?
+    private var firstIOLatency: TimeInterval?
 
     private func pollForCapture(
         startedAt: Date,
@@ -346,6 +369,46 @@ public final class AudioEngine {
     ///
     /// Checked by the app a moment after starting: it is how a missing permission
     /// is detected while the engine is live, not just during the explicit check.
+    /// Wait for the current engine's first IO cycle.
+    ///
+    /// This replaces a single look after a fixed delay, which misread a slow
+    /// Bluetooth start as a missing permission.
+    public enum FirstIO: Equatable, Sendable {
+        /// IO ran, this many seconds after the device was started.
+        case started(TimeInterval)
+        /// The engine stayed up but no IO ran within the timeout: the permission
+        /// is missing (or macOS is not scheduling IO for another reason).
+        case timedOut
+        /// The engine was stopped or rebuilt while waiting. Says nothing about
+        /// the permission.
+        case engineNotRunning
+    }
+
+    public func waitForFirstIO(
+        timeout: TimeInterval = AudioEngine.ioStartTimeout,
+        completion: @escaping (FirstIO) -> Void
+    ) {
+        halQueue.async {
+            let original = self.deviceStartedAt
+            func poll() {
+                guard self.state.isActive, let startedAt = self.deviceStartedAt,
+                      startedAt == original else {
+                    completion(.engineNotRunning); return
+                }
+                if self.renderContext.renderedFrames > 0 {
+                    let latency = self.firstIOLatency ?? Date().timeIntervalSince(startedAt)
+                    self.firstIOLatency = latency
+                    completion(.started(latency))
+                } else if Date().timeIntervalSince(startedAt) > timeout {
+                    completion(.timedOut)
+                } else {
+                    self.halQueue.asyncAfter(deadline: .now() + 0.05) { poll() }
+                }
+            }
+            poll()
+        }
+    }
+
     public func isCaptureBlocked(_ completion: @escaping (Bool) -> Void) {
         halQueue.async {
             completion(self.state.isActive && self.renderContext.renderedFrames == 0)
@@ -458,6 +521,8 @@ public final class AudioEngine {
             return .failure(.deviceStartFailed(detail))
         }
         isDeviceStarted = true
+        deviceStartedAt = Date()
+        firstIOLatency = nil
 
         installSampleRateListenerLocked(deviceUID: device.uid)
         state = pendingConfiguration.isEnabled ? .running : .bypassed
@@ -476,6 +541,7 @@ public final class AudioEngine {
             AudioDeviceDestroyIOProcID(aggregate.deviceID, ioProcID)
         }
         isDeviceStarted = false
+        deviceStartedAt = nil
         ioProcID = nil
         aggregate?.destroy()
         aggregate = nil
@@ -491,8 +557,17 @@ public final class AudioEngine {
     /// the very first start there is nothing to exclude, because we have not
     /// produced audio yet, so there is nothing of ours in the tap either.
     private static func ownProcessObjectIDs() -> [AudioObjectID] {
-        guard let objectID = SystemAudioDevices.processObjectID(forPID: getpid()) else { return [] }
-        return [objectID]
+        var ids: [AudioObjectID] = []
+        if let objectID = SystemAudioDevices.processObjectID(forPID: getpid()) {
+            ids.append(objectID)
+        }
+        // Every other AuraEQ process too; see processObjectIDs(bundleID:).
+        if let bundleID = Bundle.main.bundleIdentifier {
+            for id in SystemAudioDevices.processObjectIDs(bundleID: bundleID) where !ids.contains(id) {
+                ids.append(id)
+            }
+        }
+        return ids
     }
 
     // MARK: - Device change handling
@@ -562,6 +637,40 @@ public final class AudioEngine {
         }
         restartWorkItem = item
         halQueue.asyncAfter(deadline: .now() + 0.4, execute: item)
+    }
+
+    /// Record channel 0 of the live callback's input and output.
+    ///
+    /// Captures `probeCapacity` frames of whatever is really playing, before and
+    /// after the equaliser, so the running engine's transfer function can be
+    /// measured on real system audio. Returns nil if the engine is not running or
+    /// the capture does not complete within `timeout`.
+    public func captureProbe(
+        timeout: TimeInterval = 5,
+        completion: @escaping ((input: [Float], output: [Float], sampleRate: Double)?) -> Void
+    ) {
+        halQueue.async {
+            guard self.state.isActive, let rate = self.tap?.sampleRate else {
+                completion(nil); return
+            }
+            self.renderContext.armProbe()
+            let deadline = Date().addingTimeInterval(timeout)
+            func poll() {
+                let context = self.renderContext
+                if !context.probeArmed, context.probeFrames >= context.probeCapacity {
+                    let count = context.probeFrames
+                    let input = Array(UnsafeBufferPointer(start: context.probeInput, count: count))
+                    let output = Array(UnsafeBufferPointer(start: context.probeOutput, count: count))
+                    completion((input, output, rate))
+                } else if Date() > deadline {
+                    context.probeArmed = false
+                    completion(nil)
+                } else {
+                    self.halQueue.asyncAfter(deadline: .now() + 0.1) { poll() }
+                }
+            }
+            poll()
+        }
     }
 
     /// Restart the engine, for example after waking from sleep or a `coreaudiod`

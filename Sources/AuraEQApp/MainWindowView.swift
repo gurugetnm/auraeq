@@ -33,7 +33,7 @@ struct MainWindowView: View {
 
                 ResponseGraphView(
                     configuration: model.composedConfiguration,
-                    sampleRate: model.diagnostics?.tapSampleRate ?? 48_000,
+                    sampleRate: model.tapSampleRate ?? 48_000,
                     highlightedFrequency: model.highlightedFrequency
                 )
                 .frame(height: 180)
@@ -71,7 +71,7 @@ struct MainWindowView: View {
                 ParametricEditorView(
                     filters: model.selectedPreset.configuration.parametricFilters,
                     isEnabled: model.settings.eqEnabled,
-                    sampleRate: model.diagnostics?.tapSampleRate ?? 48_000,
+                    sampleRate: model.tapSampleRate ?? 48_000,
                     onChange: { model.updateParametricFilters($0) }
                 )
 
@@ -118,7 +118,7 @@ struct DeviceHeaderView: View {
 
             Spacer()
 
-            ClippingIndicator(isClipping: model.isClipping)
+            ClippingLamp(meters: model.meters)
 
             Toggle("", isOn: Binding(
                 get: { model.settings.eqEnabled },
@@ -151,7 +151,7 @@ struct DeviceHeaderView: View {
         switch model.engineState {
         case .running:
             let transport = model.deviceState.device?.transport.displayName ?? ""
-            let rate = model.diagnostics?.tapSampleRate
+            let rate = model.tapSampleRate
             let rateText = rate.map { String(format: "%.1f kHz", $0 / 1_000) } ?? ""
             return [transport, rateText, "equalising"].filter { !$0.isEmpty }.joined(separator: " · ")
         case .bypassed:
@@ -335,7 +335,7 @@ struct PreampView: View {
 
             let headroom = EQComposer.requiredHeadroomDB(
                 for: model.composedConfiguration,
-                sampleRate: model.diagnostics?.tapSampleRate ?? 48_000
+                sampleRate: model.tapSampleRate ?? 48_000
             )
             Text(headroom > 0.05
                  ? String(format: "This setting boosts by up to %.1f dB, so it needs that much headroom.", headroom)
@@ -355,13 +355,30 @@ struct MetersView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Levels").font(.subheadline.weight(.medium))
-            LevelMeterView(level: model.inputLevel,
-                           isActive: model.engineState.isActive,
-                           label: "Input")
-            LevelMeterView(level: model.outputLevel,
-                           isActive: model.engineState.isActive,
-                           label: "Output")
+            MeterBars(meters: model.meters, isActive: model.engineState.isActive)
         }
+        .onAppear { model.meterViewAppeared() }
+        .onDisappear { model.meterViewDisappeared() }
+    }
+}
+
+/// The only views that observe `MeterModel`, so a meter poll redraws these and
+/// nothing else.
+private struct MeterBars: View {
+    @ObservedObject var meters: MeterModel
+    let isActive: Bool
+
+    var body: some View {
+        LevelMeterView(level: meters.input, isActive: isActive, label: "Input")
+        LevelMeterView(level: meters.output, isActive: isActive, label: "Output")
+    }
+}
+
+private struct ClippingLamp: View {
+    @ObservedObject var meters: MeterModel
+
+    var body: some View {
+        ClippingIndicator(isClipping: meters.isClipping)
     }
 }
 

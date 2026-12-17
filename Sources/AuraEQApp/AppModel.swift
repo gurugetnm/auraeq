@@ -20,6 +20,8 @@ import AuraEQAudio
 @MainActor
 final class AppModel: ObservableObject {
 
+    static let shared = AppModel()
+
     // MARK: Observable state
 
     @Published var settings: AppSettings
@@ -40,9 +42,13 @@ final class AppModel: ObservableObject {
     /// the toggle appear to do nothing.
     @Published var correctionSuppressionNote: String?
 
-    @Published var inputLevel: LevelReading = .silent
-    @Published var outputLevel: LevelReading = .silent
-    @Published var isClipping = false
+    /// Meter readings live in their own object; see `MeterModel` for why.
+    let meters = MeterModel()
+
+    /// The rate the tap is running at. Published only when it changes, rather
+    /// than read from `diagnostics`, so views that need it are not redrawn by
+    /// every diagnostics refresh.
+    @Published private(set) var tapSampleRate: Double?
 
     /// A message to show the user. Cleared when they dismiss it.
     @Published var alertMessage: String?
@@ -58,11 +64,10 @@ final class AppModel: ObservableObject {
     private let store = SettingsStore()
     private let engine: AudioEngine
     private var levelTimer: Timer?
-    private var clipClearTask: Task<Void, Never>?
 
     // MARK: Lifecycle
 
-    init() {
+    private init() {
         let loaded = store.load()
         self.settings = loaded.settings
         self.library = PresetLibrary(userPresets: loaded.settings.userPresets)
@@ -75,14 +80,31 @@ final class AppModel: ObservableObject {
         }
 
         engine.onStateChange = { [weak self] state in
-            Task { @MainActor in self?.engineState = state }
+            Task { @MainActor in
+                guard let self else { return }
+                self.engineState = state
+                // The rate is fixed for the life of a tap, so reading it once per
+                // state change keeps it current without polling.
+                self.refreshDiagnostics()
+            }
         }
         engine.onOutputDeviceChange = { [weak self] device in
             Task { @MainActor in self?.handleOutputDeviceChange(device) }
         }
     }
 
+    /// Opt-in instrumentation; nil unless its defaults key is set. See
+    /// `DebugDiagnostics`.
+    private var debugDiagnostics: DebugDiagnostics?
+
+    private var hasStarted = false
+
     func start() {
+        guard !hasStarted else { return }
+        hasStarted = true
+        if debugDiagnostics == nil {
+            debugDiagnostics = DebugDiagnostics(model: self, engine: engine)
+        }
         refreshDevices()
         engine.beginObservingDeviceChanges()
         if !settings.restorePreviousPreset {
@@ -158,7 +180,7 @@ final class AppModel: ObservableObject {
     var effectivePreampDB: Double {
         PreampCalculator.effectivePreampDB(
             for: composedConfiguration,
-            sampleRate: diagnostics?.tapSampleRate ?? 48_000
+            sampleRate: tapSampleRate ?? 48_000
         )
     }
 
@@ -371,10 +393,12 @@ final class AppModel: ObservableObject {
                     self.alertMessage = failure.localizedDescription
                     return
                 }
-                // Give IO a moment, then check whether macOS is actually running it.
-                try? await Task.sleep(for: .seconds(2.5))
-                self.engine.isCaptureBlocked { blocked in
+                // Wait for macOS to actually run IO. A muting tap whose IO has not
+                // started mutes nothing, so waiting costs no audio.
+                self.engine.waitForFirstIO { outcome in
                     Task { @MainActor in
+                        if outcome == .engineNotRunning { return }
+                        let blocked = outcome == .timedOut
                         self.captureBlocked = blocked
                         if blocked {
                             // Do not sit there muting nothing.
@@ -416,7 +440,13 @@ final class AppModel: ObservableObject {
 
     func refreshDiagnostics() {
         engine.diagnostics { [weak self] diagnostics in
-            Task { @MainActor in self?.diagnostics = diagnostics }
+            Task { @MainActor in
+                guard let self else { return }
+                self.diagnostics = diagnostics
+                if self.tapSampleRate != diagnostics.tapSampleRate {
+                    self.tapSampleRate = diagnostics.tapSampleRate
+                }
+            }
         }
     }
 
@@ -486,44 +516,50 @@ final class AppModel: ObservableObject {
 
     // MARK: Metering
 
+    /// How many views currently show a meter. Polling runs only while one does,
+    /// so a closed window or a menu-bar-only session costs no main-thread work.
+    private var meterViewerCount = 0
+
+    func meterViewAppeared() {
+        meterViewerCount += 1
+        if meterViewerCount == 1 { startLevelPolling() }
+    }
+
+    func meterViewDisappeared() {
+        meterViewerCount = max(0, meterViewerCount - 1)
+        if meterViewerCount == 0 {
+            levelTimer?.invalidate()
+            levelTimer = nil
+            meters.clear()
+        }
+    }
+
     private func startLevelPolling() {
         levelTimer?.invalidate()
-        // 20 Hz: fast enough to look live, slow enough to be invisible in a CPU
-        // measurement. The meters read values the audio thread wrote; nothing on
-        // the audio thread waits for this.
-        levelTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.pollLevels() }
+        // 20 Hz. The meters read values the audio thread wrote; nothing on the
+        // audio thread waits for this, and only the meter views redraw.
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pollLevels() }
         }
+        // Let the system coalesce wake-ups; a meter a few ms late is invisible.
+        timer.tolerance = 0.01
+        RunLoop.main.add(timer, forMode: .common)
+        levelTimer = timer
     }
 
     private var lastClipCount: UInt64 = 0
 
     private func pollLevels() {
-        guard engineState.isActive else {
-            if inputLevel != .silent { inputLevel = .silent; outputLevel = .silent }
+        guard engineState.isActive, NSApp.occlusionState.contains(.visible) else {
+            meters.clear()
             return
         }
-        engine.diagnostics { [weak self] diagnostics in
-            Task { @MainActor in
-                guard let self else { return }
-                self.diagnostics = diagnostics
-                if diagnostics.clipEvents != self.lastClipCount {
-                    self.lastClipCount = diagnostics.clipEvents
-                    self.flashClipIndicator()
-                }
-            }
-        }
         let levels = engine.currentLevels()
-        inputLevel = levels.input
-        outputLevel = levels.output
-    }
-
-    private func flashClipIndicator() {
-        isClipping = true
-        clipClearTask?.cancel()
-        clipClearTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.5))
-            if !Task.isCancelled { self.isClipping = false }
+        meters.update(input: levels.input, output: levels.output)
+        let clips = engine.currentClipEventCount()
+        if clips != lastClipCount {
+            lastClipCount = clips
+            meters.flashClip()
         }
     }
 

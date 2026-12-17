@@ -42,10 +42,36 @@ final class RenderContext: @unchecked Sendable {
     /// a few milliseconds apart. Set only while the device is stopped.
     var outputEnabled = true
 
+    // MARK: Measurement probe
+    //
+    // Records channel 0 of the tapped input and of the processed output, straight
+    // from the live callback, into buffers allocated here. Used to measure the
+    // real transfer function of the running engine on real system audio. The
+    // audio thread only copies floats into preallocated memory while armed.
+
+    let probeCapacity: Int
+    let probeInput: UnsafeMutablePointer<Float>
+    let probeOutput: UnsafeMutablePointer<Float>
+    private(set) var probeFrames = 0
+    /// Set on a normal thread to start a capture; cleared by the audio thread
+    /// when the buffers are full.
+    var probeArmed = false
+
+    /// Arm the probe. Call only when not armed.
+    func armProbe() {
+        probeFrames = 0
+        probeArmed = true
+    }
+
     init(kernel: RealtimeEQKernel, maxChannels: Int = 8, maxFramesPerBlock: Int = 8_192) {
         self.kernel = kernel
         self.maxChannels = maxChannels
         self.scratchCapacityPerChannel = maxFramesPerBlock
+        probeCapacity = 1 << 16
+        probeInput = .allocate(capacity: probeCapacity)
+        probeInput.initialize(repeating: 0, count: probeCapacity)
+        probeOutput = .allocate(capacity: probeCapacity)
+        probeOutput.initialize(repeating: 0, count: probeCapacity)
         channelPointers = .allocate(capacity: maxChannels)
         channelPointers.initialize(repeating: nil, count: maxChannels)
         scratch = .allocate(capacity: maxChannels * maxFramesPerBlock)
@@ -55,6 +81,8 @@ final class RenderContext: @unchecked Sendable {
     deinit {
         channelPointers.deallocate()
         scratch.deallocate()
+        probeInput.deallocate()
+        probeOutput.deallocate()
     }
 
     func resetCounters() {
@@ -193,6 +221,22 @@ final class RenderContext: @unchecked Sendable {
                     memcpy(destination, source, frameCount * MemoryLayout<Float>.size)
                 }
             }
+        }
+
+        if probeArmed {
+            let room = min(frameCount, probeCapacity - probeFrames)
+            if room > 0, let processed = channelPointers[0] {
+                let destinationIn = probeInput.advanced(by: probeFrames)
+                if inputIsNonInterleaved, let source = inputBuffers[0].mData {
+                    memcpy(destinationIn, source, room * MemoryLayout<Float>.size)
+                } else if let source = firstInput.mData?.assumingMemoryBound(to: Float.self) {
+                    for frame in 0..<room { destinationIn[frame] = source[frame * inputChannels] }
+                }
+                memcpy(probeOutput.advanced(by: probeFrames), processed,
+                       room * MemoryLayout<Float>.size)
+                probeFrames += room
+            }
+            if probeFrames >= probeCapacity { probeArmed = false }
         }
 
         if !outputEnabled {

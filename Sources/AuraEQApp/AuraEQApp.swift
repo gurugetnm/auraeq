@@ -4,16 +4,16 @@ import AuraEQCore
 
 @main
 struct AuraEQApp: App {
-    @StateObject private var model = AppModel()
+    /// One model for the process, owned outside the view tree so the engine can be
+    /// started from `applicationDidFinishLaunching` whether or not a window opens.
+    /// Starting it from a window's `onAppear` meant a login launch with the window
+    /// suppressed never equalised at all.
+    @ObservedObject private var model = AppModel.shared
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
         Window("AuraEQ", id: "main") {
             MainWindowView(model: model)
-                .onAppear {
-                    appDelegate.model = model
-                    model.start()
-                }
                 .alert(
                     "AuraEQ",
                     isPresented: Binding(
@@ -48,7 +48,43 @@ struct AuraEQApp: App {
 /// Needed for two things SwiftUI's `App` cannot express: tearing the engine down
 /// before the process exits, and keeping the app alive when its window is closed.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: AppModel?
+    /// Set when this process found an older AuraEQ already running and is leaving
+    /// without touching audio or settings.
+    private var isDuplicate = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // One AuraEQ at a time. A second instance would build a second muting tap
+        // that captures the first one's output. Runs before any HAL call.
+        let me = NSRunningApplication.current
+        let others = NSRunningApplication
+            .runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+            .filter { $0.processIdentifier != me.processIdentifier && !$0.isTerminated }
+        // The older instance wins, so two simultaneous launches cannot both leave.
+        if let older = others.first(where: {
+            ($0.launchDate ?? .distantPast) < (me.launchDate ?? .distantFuture)
+        }) {
+            isDuplicate = true
+            older.activate()
+            exit(0)
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            let model = AppModel.shared
+            model.start()
+            if !model.settings.showMainWindowAtLaunch {
+                // The Window scene opens itself at launch; close it when the user
+                // asked for a menu-bar-only start. Equalising is unaffected.
+                DispatchQueue.main.async {
+                    for window in NSApp.windows
+                    where window.identifier?.rawValue.hasPrefix("main") == true {
+                        window.close()
+                    }
+                }
+            }
+        }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         // AuraEQ is meant to run in the background from the menu bar, so closing
@@ -57,8 +93,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard !isDuplicate else { return }
         MainActor.assumeIsolated {
-            model?.shutDown()
+            AppModel.shared.shutDown()
         }
     }
 }
