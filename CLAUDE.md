@@ -67,6 +67,9 @@ plays; once IO runs, AuraEQ's IOProc keeps the device running until it is torn
 down. So the engine always starts unmuted (standby), engages the mute on first IO,
 and rebuilds into standby when the Mac goes idle. No IO is not proof of a refused
 permission.
+Revoking the permission *while running* does not stop IO: the tap delivers zeros
+and keeps muting. So the mute engages only on real signal, and is lifted after 2 s
+of tap silence while another process plays (the `AudioEngine` silence guard).
 
 Two constraints that followed from having no Xcode, both easy to trip over again:
 `@State` is a macro whose plugin ships only with Xcode, so the app uses
