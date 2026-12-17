@@ -77,6 +77,11 @@ Two constraints that followed from having no Xcode, both easy to trip over again
 bundle's code signature, so an ad-hoc signature means re-granting it after every
 rebuild (`Scripts/make-cert.sh`, ADR 7).
 
+Releases: bump `VERSION`, move `[Unreleased]` in `CHANGELOG.md`, run
+`Scripts/release.sh` (local only: it needs the signing identity in this keychain,
+which is why there is no release workflow in CI), then draft the GitHub release.
+Never publish a release without the user's approval.
+
 See `ROADMAP.md` for what is next and why.
 
 Keep `ROADMAP.md` current — it is how the next session picks up without

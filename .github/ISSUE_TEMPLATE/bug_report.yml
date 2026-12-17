@@ -1,0 +1,63 @@
+name: Bug report
+description: Something in AuraEQ doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting. Please check the [known limitations](https://github.com/gurugetnm/auraeq/blob/main/docs/LIMITATIONS.md) first.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Play music in …
+        2. Choose the … preset
+        3. …
+    validations:
+      required: true
+  - type: dropdown
+    id: audio
+    attributes:
+      label: Did the problem affect your audio?
+      options:
+        - "No"
+        - Audio was silent
+        - Audio was distorted or clicked
+        - The EQ had no effect
+        - Headphones would not switch devices
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AuraEQ version
+      description: Settings › About.
+      placeholder: 0.1.0 (202612180254)
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac model
+      placeholder: macOS 27.3, MacBook Pro M5
+    validations:
+      required: true
+  - type: input
+    id: output
+    attributes:
+      label: Output device
+      description: Headphones or speakers, and how they're connected.
+      placeholder: Sony WH-1000XM5 over Bluetooth
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Optional. Settings › Advanced shows what the engine last reported. Screenshots help.

@@ -125,7 +125,10 @@ and enables `Scripts/debug-command.sh` (preset, eq, restart, probe).
 - [ ] A notarised build, if an Apple Developer account ever exists. Until then
       the app is self-signed and Gatekeeper will need a right-click → Open on
       another machine.
-- [ ] Tag 0.1.0 once the audio path is verified on hardware.
+- [x] Release tooling: `VERSION`, `Scripts/release.sh` (signed app, DMG, ZIP,
+      SHA-256 sums), banner, social preview and release card
+      (`Scripts/make-artwork.swift`), CONTRIBUTING, SECURITY, issue templates.
+- [ ] Publish 0.1.0 as a pre-release (drafted 2026-12-18, awaiting approval).
 
 ### Interface follow-ups
 - [ ] Listen through the redesign with VoiceOver on (the tree was checked, not

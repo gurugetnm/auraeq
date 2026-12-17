@@ -73,6 +73,18 @@ Written from what has actually been verified, not from what the design hopes for
   without the permission would produce a silent Mac with no visible cause, so the
   engine refuses to mute until a capture check has succeeded once.
 
+## Distribution
+
+- **Not notarised.** There is no Apple Developer ID on this machine
+  (`security find-identity -v -p codesigning` finds none). Releases are signed
+  with the self-signed "AuraEQ Local Signing" certificate; `spctl` rejects them,
+  so the first launch needs System Settings › Privacy & Security › Open Anyway.
+- **Signature continuity depends on one keychain.** The audio permission is
+  tied to that certificate. Releases signed with a different one would make
+  every user grant the permission again.
+- **Apple silicon only.** The release binary is arm64; an Intel build has not
+  been produced or tested.
+
 ## Interface
 
 - **Graphic and parametric are two layers, not two modes.** Both always apply,
