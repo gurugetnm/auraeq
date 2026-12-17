@@ -39,7 +39,13 @@ public enum PreampMode: String, Codable, Sendable, CaseIterable {
     /// Use whatever the user (or the imported profile) set.
     case manual
     /// Derive just enough negative gain to keep the summed response from clipping.
+    /// Maximum headroom: the limiter should never have to act, at the cost of
+    /// presets with large boosts sounding noticeably quieter than Flat.
     case automatic
+    /// Set the gain so the equalised sound is about as loud as Flat, and let the
+    /// output limiter catch the peaks that would otherwise exceed full scale. The
+    /// limiter is never asked for more than `PreampCalculator.maximumLimiterDepthDB`.
+    case volumeMatched
 }
 
 /// A complete, self-contained description of what the equaliser should do.

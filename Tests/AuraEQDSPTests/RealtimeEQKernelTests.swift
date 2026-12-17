@@ -36,22 +36,26 @@ struct RealtimeEQKernelTests {
         return output
     }
 
-    @Test("A flat, enabled configuration is effectively transparent")
+    @Test("A flat, enabled configuration is the input, delayed by the look-ahead, bit for bit")
     func flatIsTransparent() {
         let kernel = RealtimeEQKernel()
         kernel.prepare(sampleRate: sampleRate, channelCount: 2)
         kernel.setConfiguration(EQConfiguration(manualPreampDB: 0, preampMode: .manual))
         kernel.settle()
 
+        // Includes samples above the limiter threshold: Flat must not limit them.
         let step = 2.0 * Double.pi * 1_000 / sampleRate
         var buffers: [[Float]] = (0..<2).map { _ in
-            (0..<blockSize).map { Float(0.5 * sin(step * Double($0))) }
+            (0..<blockSize).map { Float(0.98 * sin(step * Double($0))) }
         }
         let original = buffers
         kernel.process(buffers: &buffers)
+        let delay = kernel.latencyFrames
+        #expect(delay > 0)
         for channel in 0..<2 {
-            for index in 0..<blockSize {
-                #expect(abs(buffers[channel][index] - original[channel][index]) < 1e-5,
+            for index in 0..<delay { #expect(buffers[channel][index] == 0) }
+            for index in delay..<blockSize {
+                #expect(buffers[channel][index] == original[channel][index - delay],
                         Comment(rawValue: "channel \(channel) sample \(index)"))
             }
         }
@@ -69,12 +73,21 @@ struct RealtimeEQKernelTests {
         // fully-bypassed fast path.
         _ = render(kernel: kernel, frequency: 1_000, amplitude: 0.5, blocks: 8)
 
-        var buffers: [[Float]] = (0..<2).map { _ in
-            (0..<blockSize).map { Float(0.7 * sin(2.0 * Double.pi * 440 * Double($0) / sampleRate)) }
+        // Two consecutive blocks, so the second is entirely delayed input.
+        let signal: [Float] = (0..<(blockSize * 2)).map {
+            Float(0.97 * sin(2.0 * Double.pi * 440 * Double($0) / sampleRate))
         }
-        let original = buffers
-        kernel.process(buffers: &buffers)
-        #expect(buffers == original, "a bypassed kernel must not alter a single sample")
+        var first: [[Float]] = [Array(signal[0..<blockSize]), Array(signal[0..<blockSize])]
+        var second: [[Float]] = [Array(signal[blockSize...]), Array(signal[blockSize...])]
+        kernel.process(buffers: &first)
+        kernel.process(buffers: &second)
+        let delay = kernel.latencyFrames
+        for channel in 0..<2 {
+            for index in 0..<blockSize {
+                #expect(second[channel][index] == signal[blockSize + index - delay],
+                        "a bypassed kernel must not alter a single sample, only delay it")
+            }
+        }
     }
 
     @Test("Steady-state response matches the analytic curve for the shipped XM5 correction")
@@ -222,10 +235,14 @@ struct RealtimeEQKernelTests {
             graphicGainsDB: [0, 0, 0, 0, 0, 12, 0, 0, 0, 0], manualPreampDB: 0, preampMode: .manual))
         kernel.settle()
 
+        // That used to clip. The limiter now catches it: no sample past the
+        // threshold, and the limiter reports that it worked.
         let before = kernel.clipEvents
-        _ = render(
+        let limited = render(
             kernel: kernel, frequency: 1_000, amplitude: 0.95, blocks: 20, channelCount: 1)
-        #expect(kernel.clipEvents > before, "a 12 dB boost on a near-full-scale sine must clip")
+        #expect(kernel.clipEvents == before, "the limiter should have caught a 12 dB boost")
+        #expect(kernel.limitedBlocks > 0)
+        #expect(limited[0].allSatisfy { Double(abs($0)) <= RealtimeEQKernel.limiterThreshold + 1e-6 })
 
         // And with the automatic preamp doing its job, it must not.
         let safeKernel = RealtimeEQKernel()
@@ -279,6 +296,101 @@ struct RealtimeEQKernelTests {
         }
     }
 
+    @Test("The limiter holds every sample at or below its threshold, on any input")
+    func limiterNeverExceedsThreshold() {
+        let kernel = RealtimeEQKernel()
+        kernel.prepare(sampleRate: sampleRate, channelCount: 2)
+        kernel.setConfiguration(EQConfiguration(
+            graphicGainsDB: [12, 12, 6, 0, 0, 3, 6, 12, 12, 12],
+            manualPreampDB: 6,
+            preampMode: .manual))
+        kernel.settle()
+        var generator = SystemRandomNumberGenerator()
+        var worst = 0.0
+        for block in 0..<200 {
+            // Alternate noise bursts, full-scale sines and silence: transients are
+            // where a look-ahead limiter fails if its timing is wrong.
+            var buffers: [[Float]] = (0..<2).map { channel in
+                (0..<blockSize).map { index in
+                    switch block % 4 {
+                    case 0: return Float.random(in: -1...1, using: &generator)
+                    case 1: return Float(sin(2 * Double.pi * 60 * Double(block * blockSize + index) / sampleRate))
+                    case 2: return index % 97 == 0 ? (channel == 0 ? 1 : -1) : 0
+                    default: return 0
+                    }
+                }
+            }
+            kernel.process(buffers: &buffers)
+            for channel in buffers { for sample in channel { worst = max(worst, Double(abs(sample))) } }
+        }
+        #expect(worst <= RealtimeEQKernel.limiterThreshold + 1e-6, Comment(rawValue: "worst \(worst)"))
+        #expect(kernel.clipEvents == 0)
+    }
+
+    @Test("Limiting does not click: the gain never steps")
+    func limiterIsClickFree() {
+        let kernel = RealtimeEQKernel()
+        kernel.prepare(sampleRate: sampleRate, channelCount: 1)
+        kernel.setConfiguration(EQConfiguration(
+            graphicGainsDB: [0, 0, 12, 0, 0, 0, 0, 0, 0, 0], manualPreampDB: 0, preampMode: .manual))
+        kernel.settle()
+        // A 200 Hz tone that swells from quiet to loud in 5 ms and back: the
+        // limiter has to clamp down hard and recover. The envelope is continuous
+        // (raised cosine), because a step in the input is a click the limiter did
+        // not make and cannot remove.
+        let frequency = 200.0
+        let fade = sampleRate * 0.005
+        let loudStart = Double(20 * blockSize), loudEnd = Double(40 * blockSize)
+        func envelope(_ n: Double) -> Double {
+            func rise(_ x: Double) -> Double { x <= 0 ? 0 : x >= 1 ? 1 : 0.5 - 0.5 * cos(Double.pi * x) }
+            return 0.05 + 0.85 * rise((n - loudStart) / fade) * (1 - rise((n - loudEnd) / fade))
+        }
+        var output: [Float] = []
+        var sampleIndex = 0
+        for _ in 0..<60 {
+            var buffers: [[Float]] = [(0..<blockSize).map { offset in
+                let n = Double(sampleIndex + offset)
+                return Float(envelope(n) * sin(2 * Double.pi * frequency * n / sampleRate))
+            }]
+            kernel.process(buffers: &buffers)
+            output += buffers[0]
+            sampleIndex += blockSize
+        }
+        // The loudest the output can be is the threshold, so a smooth waveform at
+        // 200 Hz moves by at most threshold * 2πf/fs per sample. A gain step would
+        // add a jump on top of that.
+        let maxSlope = RealtimeEQKernel.limiterThreshold * 2 * Double.pi * frequency / sampleRate
+        var worst = 0.0
+        for index in 1..<output.count {
+            worst = max(worst, abs(Double(output[index]) - Double(output[index - 1])))
+        }
+        #expect(worst < maxSlope * 1.5, Comment(rawValue: "worst \(worst), smooth bound \(maxSlope)"))
+    }
+
+    @Test("Latency is the same for Flat, bypass and a boosted preset")
+    func latencyIsConstant() {
+        func impulseDelay(_ configuration: EQConfiguration) -> Int {
+            let kernel = RealtimeEQKernel()
+            kernel.prepare(sampleRate: sampleRate, channelCount: 1)
+            kernel.setConfiguration(configuration)
+            kernel.settle()
+            _ = render(kernel: kernel, frequency: 1_000, amplitude: 0, blocks: 4, channelCount: 1)
+            var buffers: [[Float]] = [[Float](repeating: 0, count: blockSize)]
+            buffers[0][0] = 0.5
+            kernel.process(buffers: &buffers)
+            return buffers[0].firstIndex { abs($0) > 1e-4 } ?? -1
+        }
+        var bypassed = EQConfiguration(graphicGainsDB: [0, 0, 0, 0, 0, 6, 0, 0, 0, 0])
+        bypassed.isEnabled = false
+        let flat = impulseDelay(EQConfiguration(manualPreampDB: 0, preampMode: .manual))
+        #expect(flat == impulseDelay(bypassed))
+        // A gentle high-frequency boost passes the impulse's first sample, so the
+        // onset shows the delay rather than the filter's phase response.
+        #expect(flat == impulseDelay(EQConfiguration(
+            graphicGainsDB: [0, 0, 0, 0, 0, 0, 0, 0, 0, 3], preampMode: .volumeMatched)))
+        #expect(flat == Int((sampleRate * 0.0015).rounded()) - 1)
+    }
+
     @Test("More filters than the kernel can run are dropped rather than overflowing")
     func respectsSectionLimit() {
         let kernel = RealtimeEQKernel()
@@ -322,18 +434,24 @@ struct RealtimeEQKernelTests {
         kernel.setConfiguration(EQConfiguration(manualPreampDB: 0, preampMode: .manual))
         kernel.settle()
 
-        var buffers: [[Float]] = [(0..<blockSize).map {
-            Float(0.5 * sin(2.0 * Double.pi * 1_000 * Double($0) / sampleRate))
-        }]
-        kernel.process(buffers: &buffers)
+        // Two blocks, so the second is all signal despite the look-ahead delay.
+        for block in 0..<2 {
+            var buffers: [[Float]] = [(0..<blockSize).map {
+                Float(0.5 * sin(2.0 * Double.pi * 1_000 * Double(block * blockSize + $0) / sampleRate))
+            }]
+            kernel.process(buffers: &buffers)
+        }
         let levels = kernel.levels()
         #expect(abs(levels.input.peak - 0.5) < 0.02, Comment(rawValue: "\(levels.input.peak)"))
         // RMS of a sine is its amplitude over root two.
         #expect(abs(levels.output.rms - 0.5 / 2.0.squareRoot()) < 0.02,
                 Comment(rawValue: "\(levels.output.rms)"))
 
-        var silence: [[Float]] = [[Float](repeating: 0, count: blockSize)]
-        kernel.process(buffers: &silence)
+        // Two blocks of silence: the first still carries the delayed tail.
+        for _ in 0..<2 {
+            var silence: [[Float]] = [[Float](repeating: 0, count: blockSize)]
+            kernel.process(buffers: &silence)
+        }
         #expect(kernel.levels().output.peak == 0)
     }
 }

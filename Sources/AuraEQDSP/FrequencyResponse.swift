@@ -125,7 +125,39 @@ public enum PreampCalculator {
                 sampleRate: sampleRate,
                 marginDB: configuration.automaticPreampMarginDB
             )
+        case .volumeMatched:
+            return volumeMatchedPreampDB(
+                specs: configuration.allFilterSpecs(),
+                sampleRate: sampleRate,
+                marginDB: configuration.automaticPreampMarginDB
+            )
         }
+    }
+
+    /// The most the volume-matched preamp may sit above the clip-safe one.
+    ///
+    /// This bounds how hard the output limiter can be asked to work: a full-scale
+    /// signal at the frequency of the biggest boost would be pulled down by at most
+    /// this much. Chosen from measurement, see docs/AUDIO_VERIFICATION.md.
+    public static let maximumLimiterDepthDB = 6.0
+
+    /// Gain that keeps the equalised sound about as loud as Flat, bounded so the
+    /// limiter never has to remove more than `maximumLimiterDepthDB`.
+    ///
+    /// Never below the clip-safe preamp, because going quieter than that would
+    /// lose loudness for no protection. Zero for a flat response, so Flat stays
+    /// bit-exact.
+    public static func volumeMatchedPreampDB(
+        specs: [FilterSpec],
+        sampleRate: Double,
+        marginDB: Double = 0.5
+    ) -> Double {
+        guard !specs.isEmpty else { return 0 }
+        let clipSafe = automaticPreampDB(specs: specs, sampleRate: sampleRate, marginDB: marginDB)
+        let matched = -LoudnessMatch.loudnessChangeDB(specs: specs, sampleRate: sampleRate)
+        let bounded = min(max(matched, clipSafe), clipSafe + maximumLimiterDepthDB)
+        return min(max(bounded, EQConfiguration.preampRange.lowerBound),
+                   EQConfiguration.preampRange.upperBound)
     }
 
     /// Linear amplitude multiplier for a decibel value.

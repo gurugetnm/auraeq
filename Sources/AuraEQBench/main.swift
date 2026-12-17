@@ -35,6 +35,11 @@ func residentBytes() -> UInt64 {
     return result == KERN_SUCCESS ? info.resident_size : 0
 }
 
+if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "limiter-study" {
+    runLimiterStudy(arguments: Array(CommandLine.arguments.dropFirst(2)))
+    exit(0)
+}
+
 // MARK: - Environment
 
 heading("Environment")

@@ -171,3 +171,50 @@ struct SmoothedValueTests {
         #expect(value.current == 0.5)
     }
 }
+
+struct VolumeMatchTests {
+    let rate = 48_000.0
+
+    @Test("No filters means no loudness change and no preamp")
+    func flatIsZero() {
+        #expect(LoudnessMatch.loudnessChangeDB(specs: [], sampleRate: rate) == 0)
+        #expect(PreampCalculator.volumeMatchedPreampDB(specs: [], sampleRate: rate) == 0)
+    }
+
+    @Test("A broadband gain changes loudness by exactly that gain")
+    func broadbandGain() {
+        // Two shelves that together lift everything by 6 dB.
+        let specs = [
+            FilterSpec(type: .lowShelf, frequency: 20_000, gainDB: 6, q: 0.7),
+        ]
+        let change = LoudnessMatch.loudnessChangeDB(specs: specs, sampleRate: rate)
+        #expect(change > 4.5 && change < 6.5, Comment(rawValue: "\(change)"))
+    }
+
+    @Test("A bass boost changes loudness far less than its peak, as hearing does")
+    func bassBoostIsMostlyInaudibleInLoudness() {
+        let specs = GraphicEQBands.specs(gainsDB: [10, 8, 4, 0, 0, 0, 0, 0, 0, 0])
+        let change = LoudnessMatch.loudnessChangeDB(specs: specs, sampleRate: rate)
+        #expect(change > 0 && change < 4, Comment(rawValue: "\(change)"))
+    }
+
+    @Test("The volume-matched preamp stays between the clip-safe one and the limiter bound")
+    func boundedByHeadroomAndLimiterDepth() {
+        for gains in [[10.0, 8, 4, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 6, 8, 10],
+                      [-6, -4, 0, 0, 0, 0, 0, 0, -3, -6], [12, 12, 12, 12, 12, 12, 12, 12, 12, 12]] {
+            let specs = GraphicEQBands.specs(gainsDB: gains)
+            let clipSafe = PreampCalculator.automaticPreampDB(specs: specs, sampleRate: rate)
+            let matched = PreampCalculator.volumeMatchedPreampDB(specs: specs, sampleRate: rate)
+            #expect(matched >= clipSafe - 1e-9, Comment(rawValue: "\(gains)"))
+            #expect(matched <= clipSafe + PreampCalculator.maximumLimiterDepthDB + 1e-9,
+                    Comment(rawValue: "\(gains)"))
+        }
+    }
+
+    @Test("Volume matching is louder than the clip-safe preamp for a big boost")
+    func volumeMatchIsLouder() {
+        let specs = GraphicEQBands.specs(gainsDB: [10, 8, 4, 0, 0, 0, 0, 0, 0, 0])
+        #expect(PreampCalculator.volumeMatchedPreampDB(specs: specs, sampleRate: rate)
+                > PreampCalculator.automaticPreampDB(specs: specs, sampleRate: rate) + 3)
+    }
+}
