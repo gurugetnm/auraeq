@@ -4,33 +4,36 @@ A native macOS system-wide equaliser, built with SwiftUI and Core Audio, tuned
 first for the Sony WH-1000XM5. No kernel extension, no virtual audio driver, no
 Electron, no cloud, no subscription.
 
-> **Status: in development.** The DSP engine and its measurement-based XM5
-> correction are implemented and tested. The Core Audio capture engine and the
-> SwiftUI interface are not written yet. Nothing in this README describes a
-> feature that does not exist — see [Current state](#current-state).
+> **Status: in development.** Audio flows through the real process tap on the
+> development Mac, every preset has been measured live against its designed
+> curve, and the native interface is in place. It is self-signed and not
+> notarised. Nothing in this README describes a feature that does not exist —
+> see [Current state](#current-state).
+
+![AuraEQ in dark mode](docs/images/equalizer-dark.jpg)
+
+| Light | Presets | Menu bar |
+|---|---|---|
+| ![Light mode](docs/images/equalizer-light.jpg) | ![Presets](docs/images/presets-dark.jpg) | ![Menu bar](docs/images/popover-dark.jpg) |
 
 ## Current state
 
 | Area | State |
 |---|---|
-| DSP engine (biquad designer, cascade, realtime kernel) | Implemented, 54 tests |
-| Automatic preamp and clipping protection | Implemented, tested |
-| AutoEQ / REW profile import and export | Implemented, 12 tests |
-| Presets, device matching, settings persistence | Implemented, 50 tests |
+| DSP engine, preamp, look-ahead limiter | Implemented and tested |
+| AutoEQ / REW profile import and export | Implemented and tested |
+| Presets, device profiles, settings persistence | Implemented and tested |
 | WH-1000XM5 measurement-based correction | Implemented, cross-checked against AutoEQ |
-| Core Audio process tap capture engine | Implemented; **not yet proven end to end** — needs the macOS audio permission |
-| SwiftUI window, menu bar and settings | Implemented; runs, not yet exercised with live audio |
-| DSP cost on this machine | **Measured** — 0.149% of one core, worst case, at 48 kHz |
-| Round-trip latency, CPU and battery of the running app | **Not measured** |
-| Listening tests on real WH-1000XM5 | **Not performed** |
+| Core Audio process tap engine | **Verified on hardware** — `docs/AUDIO_VERIFICATION.md` |
+| Bluetooth disconnect, output changes, multipoint | **Verified on hardware** — `docs/RELIABILITY_REPORT.md` |
+| Native interface: window, inspector, pages, menu bar, status screens | Implemented; checked on screen in light and dark |
+| CPU and memory of the running app | **Measured** — `docs/PERFORMANCE_REPORT.md` |
+| Round-trip latency (loopback) and battery | **Not measured** |
+| Blind listening tests on real WH-1000XM5 | **Not performed** |
 
-104 automated tests pass. The DSP cost figure above was measured on this machine
-with `auraeq-bench`; see [Measured performance](#measured-performance). No audio
-has yet flowed through a real tap, because macOS grants the System Audio
-Recording permission only to a signed application bundle and that grant has not
-been given yet — so no latency figure, no end-to-end CPU figure and no listening
-result exists. Any number in this repository that has not been measured is
-labelled as a target.
+149 automated tests pass (`Scripts/test.sh`). Known gaps are in
+[`docs/LIMITATIONS.md`](docs/LIMITATIONS.md); what is next is in
+[`ROADMAP.md`](ROADMAP.md).
 
 ## Getting it running
 
@@ -53,7 +56,7 @@ every build, so the permission would have to be granted again each time.
 
 ```bash
 swift build          # build everything
-Scripts/test.sh      # 104 tests
+Scripts/test.sh      # 149 tests
 swift run auraeq-bench            # environment, devices, measured DSP cost
 swift run auraeq-bench --capture  # live capture check, 10 seconds
 ```
@@ -163,7 +166,7 @@ Sources/AuraEQCore    Presets, profiles, device matching, settings.
 Sources/AuraEQAudio   Core Audio HAL: taps, aggregate devices, the IOProc.
 Sources/AuraEQApp     SwiftUI application.
 Sources/AuraEQBench   Headless benchmark harness.
-Tests/                93 tests.
+Tests/                149 tests.
 docs/                 Architecture, measurements, limitations, manual testing.
 ```
 

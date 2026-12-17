@@ -56,7 +56,7 @@ in `AuraEQAudio`.
 
 ## State
 
-121 tests pass (`./Scripts/test.sh`). Real audio flows through the tap on this
+149 tests pass (`./Scripts/test.sh`). Real audio flows through the tap on this
 Mac with the self-signed identity; presets, bypass, the limiter and Bluetooth
 multipoint release were verified on hardware (`docs/AUDIO_VERIFICATION.md`,
 `docs/RELIABILITY_REPORT.md`, `docs/PERFORMANCE_REPORT.md`).

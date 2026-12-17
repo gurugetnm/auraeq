@@ -184,6 +184,29 @@ This machine has no code-signing identity at all
 (`security find-identity -v -p codesigning` → 0 valid identities), so the
 self-signed certificate is the path here.
 
+## ADR 8 — Colours and the icon are built without an asset catalog
+
+Asset catalogs are compiled by `actool`, which ships only with Xcode. So:
+
+- **Colours** live in `Sources/AuraEQApp/DesignSystem.swift` as
+  `NSColor(name:dynamicProvider:)` values, one light and one dark value each,
+  wrapped as SwiftUI `Color`s in `Theme`. They follow the window's effective
+  appearance, including the in-app System/Light/Dark setting, which sets
+  `NSApp.appearance`. Spacing, radii, type, shadows and motion sit in the same
+  file so every view takes them from one place.
+- **The icon** is drawn by `Scripts/make-icon.swift` with Core Graphics at every
+  `.iconset` size and packed by `iconutil` (part of the Command Line Tools) into
+  `Resources/AppIcon.icns`, which `bundle.sh` copies and `Info.plist` names in
+  `CFBundleIconFile`. Small sizes are drawn with thicker strokes rather than
+  scaled down. Rerun the script after changing the artwork; the `.icns` is
+  committed so a build does not depend on it.
+- **The menu bar symbol** is a template `NSImage` drawn in code from the same
+  wave geometry as the wordmark, dimmed when AuraEQ is not equalizing.
+
+Testable interface decisions (engine status, A/B, gain stepping, graph scale,
+output-change messages, preset editing rules) live in
+`Sources/AuraEQCore/InterfaceLogic.swift` with tests, not in views.
+
 ## Measured behaviour of an unpermitted tap
 
 Documented because it contradicts the common description, and because the whole

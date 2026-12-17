@@ -41,6 +41,14 @@ debug diagnostics.
 | 2026-12-17, before the idle release | window hidden, **nothing playing**, IO still running in silence | 0.88 % (60 s) | 87 MB |
 | 2026-12-17, with the idle release | window hidden, nothing playing, engine dormant (no IO, output released) | **0.33 %** (30 s) | 66 MB |
 | 2026-12-17, with the idle release | window visible, nothing playing, engine dormant | 0.55 % (60 s) | 66 MB |
+| 2026-12-18, old interface, before the redesign | window open (visibility not recorded), nothing playing, engine dormant | 0.62 % then 0.23 % (60 s each) | 74 MB |
+| 2026-12-18, redesigned interface | window open on another Space (`appVisible: false`), nothing playing, engine dormant (`waitingForAudio`) | 0.57 % then 0.63 % (60 s each) | 71 → 75 MB |
+
+The two 2026-12-18 rows bracket the interface redesign. They are close but not a
+like-for-like comparison: the window's visibility in the first is unknown and the
+second ran with the window hidden on another Space, so the meters were not
+drawing in either case as far as is known. The redesign's cost with the window
+visible and music playing has not been measured separately.
 
 All of these ran with the debug diagnostics on, which writes a JSON line every second
 and reads task and rusage counters; a release build without them should cost less, not

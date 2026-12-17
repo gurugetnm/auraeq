@@ -7,6 +7,25 @@ All notable changes to AuraEQ. Format follows
 ## [Unreleased]
 
 ### Added
+- Native redesign: three-column window with sidebar, equalizer workspace and
+  inspector; Presets, Audio Devices and Settings pages; status screens for
+  permission, capture check, no output device and engine failure; menu bar
+  popover. Interactive response graph with draggable band and filter points;
+  precision band sliders with keyboard, typed entry and double-click reset.
+- A/B comparison of two presets (⌘'), hold-to-bypass, manual preamp that
+  persists, System/Light/Dark appearance setting.
+- Design-token system with dynamic light and dark colours; an original app icon
+  and menu bar symbol.
+- `AuraEQCore/InterfaceLogic.swift`: tested engine-status resolution, A/B, gain
+  stepping, graph scale and output-change classification. Presets remember the
+  preset they were copied from so an edited copy can be reset.
+
+### Changed
+- Editing a built-in or measured preset creates an editable copy rather than
+  changing it; settings saves during drags are debounced.
+- Releasing and retaking an idle Bluetooth output shows as Ready, not as
+  recovering.
+
 - `AuraEQCore`: `DeviceActivationPolicy`, the pure decision function for what
   happens when the output device changes — automatic correction activation on a
   recognised headphone, bypass on an unrecognised one, and a hard rule that a

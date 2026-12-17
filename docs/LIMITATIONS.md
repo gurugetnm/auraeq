@@ -73,15 +73,40 @@ Written from what has actually been verified, not from what the design hopes for
   without the permission would produce a silent Mac with no visible cause, so the
   engine refuses to mute until a capture check has succeeded once.
 
+## Interface
+
+- **Graphic and parametric are two layers, not two modes.** Both always apply,
+  summed into one filter chain with the correction (never two corrections). The
+  Graphic/Parametric switch chooses which layer you edit and which handles the
+  graph shows; the curve always shows everything that runs.
+- **Bypass is the master switch or Hold to Bypass.** Holding the button lifts the
+  EQ only while held and is not saved. There is no separate latched bypass.
+- **A/B slots are not saved.** They hold preset references for the session.
+- **Bluetooth disconnect is inferred.** AuraEQ has no Bluetooth API; it reports a
+  disconnect when the Bluetooth output it was using leaves the device list.
+- **Editing a built-in or measured preset makes a copy.** The first change creates
+  "<name> (edited)" in Your presets; Reset returns the copy to its source.
+- **Status screens can only be previewed by forcing them.** The debug `screen`
+  command shows each one over a working engine. The permission, no-device and
+  failure screens were checked that way, not by revoking the permission or
+  breaking the engine.
+- **Window sizes:** the layout was checked at the minimum size, 1040 × 760,
+  where it fits without clipping. Larger sizes were not checked on screen.
+- **VoiceOver was checked through the accessibility tree**, not by listening with
+  VoiceOver on.
+
 ## Not yet known
 
 These are genuinely unmeasured, and nothing in this repository should be read as
 a claim about them:
 
-- CPU usage, idle or active.
-- Memory footprint.
-- Added latency.
-- Battery impact.
-- Behaviour across Bluetooth disconnect/reconnect, sleep/wake, output-device
-  changes, sample-rate changes and `coreaudiod` restarts.
-- Whether the correction sounds right on real WH-1000XM5 hardware.
+- Battery impact over a listening session.
+- Memory over a long session.
+- Real round-trip latency from a loopback recording (only the HAL's figure and
+  the limiter look-ahead are known; see PERFORMANCE_REPORT.md).
+- Behaviour across sample-rate changes and `coreaudiod` restarts.
+- Whether the correction sounds right by ear on the WH-1000XM5. Its response was
+  measured through the live tap; no blind listening test has been done.
+
+CPU, footprint, Bluetooth disconnect/reconnect, output changes and multipoint have
+since been measured; see PERFORMANCE_REPORT.md and RELIABILITY_REPORT.md.
