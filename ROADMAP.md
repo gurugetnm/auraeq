@@ -128,7 +128,7 @@ and enables `Scripts/debug-command.sh` (preset, eq, restart, probe).
 - [x] Release tooling: `VERSION`, `Scripts/release.sh` (signed app, DMG, ZIP,
       SHA-256 sums), banner, social preview and release card
       (`Scripts/make-artwork.swift`), CONTRIBUTING, SECURITY, issue templates.
-- [ ] Publish 0.1.0 as a pre-release (drafted 2026-12-18, awaiting approval).
+- [x] Published 0.1.0 as a pre-release (2026-12-18).
 
 ### Interface follow-ups
 - [ ] Listen through the redesign with VoiceOver on (the tree was checked, not
