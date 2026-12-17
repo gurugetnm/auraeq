@@ -203,6 +203,7 @@ struct DevicesPage: View {
                 Text("\(device.transport.displayName) · \(String(format: "%.1f kHz", device.nominalSampleRate / 1_000)) · \(device.outputChannelCount) ch")
                     .font(Theme.Typeface.caption)
                     .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
             }
             Spacer()
             if inUse {

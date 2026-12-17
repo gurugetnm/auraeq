@@ -55,7 +55,7 @@ struct StatusScreen: View {
                 symbol: "exclamationmark.octagon",
                 tint: Theme.error,
                 title: "Audio engine unavailable",
-                message: (reason.map { "The audio engine stopped: \($0)" }
+                message: (reason.map { "The audio engine stopped. \($0)" }
                           ?? "The audio engine is not running.")
                     + " Your audio is playing normally without AuraEQ: nothing is muted while the engine is down.",
                 steps: [

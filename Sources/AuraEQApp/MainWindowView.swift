@@ -62,7 +62,8 @@ struct MainWindowView: View {
                 .background(Theme.windowBackground)
                 .inspector(isPresented: Binding(
                     get: { navigation.showInspector && navigation.page != .settings },
-                    set: { navigation.showInspector = $0 }
+                    // Settings hides the inspector without forgetting that it was shown.
+                    set: { if navigation.page != .settings { navigation.showInspector = $0 } }
                 )) {
                     InspectorView(model: model, navigation: navigation)
                         .inspectorColumnWidth(min: 270, ideal: Theme.Layout.inspectorWidth, max: 340)

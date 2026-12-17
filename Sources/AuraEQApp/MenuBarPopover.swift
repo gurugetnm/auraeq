@@ -83,7 +83,9 @@ struct MenuBarPopover: View {
                 }
                 .padding(.horizontal, Theme.Spacing.s)
             }
-            .frame(maxHeight: 214)
+            // A ScrollView in a menu bar window has no ideal height and collapses,
+            // so size it to its rows, up to about seven of them.
+            .frame(height: min(CGFloat(model.offeredPresets.count) * 29, 7 * 29))
             .padding(.bottom, Theme.Spacing.s)
         }
     }
