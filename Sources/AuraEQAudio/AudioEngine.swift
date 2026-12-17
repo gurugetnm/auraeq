@@ -18,6 +18,12 @@ import AuraEQCore
 /// an unmuted one. Without the System Audio Recording permission a tap is created
 /// successfully and then delivers digital silence for ever; muting the output on
 /// top of that gives a silent Mac with no visible cause and no error to show.
+///
+/// And every start, even with the permission confirmed, begins unmuted with
+/// AuraEQ's own output silent (standby), and engages the mute only on the first
+/// IO cycle. Measured 2026-12-17: with nothing playing, the tap's IO does not run
+/// at all until some process starts audio, so "no IO yet" cannot tell a quiet Mac
+/// from a refused permission. Standby is harmless in both cases.
 public final class AudioEngine {
 
     public enum State: Equatable, Sendable {
@@ -239,7 +245,7 @@ public final class AudioEngine {
                 limitedBlocks: self.kernel.limitedBlocks,
                 kernelLatencyFrames: self.kernel.latencyFrames,
                 excludedProcessCount: self.tap?.excludedProcessCount,
-                tapIsMuting: self.tap.map { $0.muteBehaviour == .mutedWhenTapped },
+                tapIsMuting: self.tap.map { $0.muteBehaviour == .mutedWhenTapped && self.renderContext.outputEnabled },
                 firstIOLatency: self.firstIOLatency
             ))
         }
@@ -361,15 +367,18 @@ public final class AudioEngine {
             completion(.audioCaptured)
             return
         }
-        // No IO at all once the grace period is up: the permission is the cause.
-        // There is no point waiting the rest of the timeout, because an IO cycle
-        // happens on the device's clock whether or not anything is playing.
-        if !ioIsRunning, elapsed >= AudioEngine.ioGracePeriod {
-            completion(.blockedByPermission)
-            return
-        }
-        if elapsed >= timeout {
-            completion(ioIsRunning ? .workingButNothingPlaying : .blockedByPermission)
+        // No IO at the end: if audio is playing on the device (it is running for
+        // another client), the tap is being refused it, which is the permission.
+        // If nothing is playing there is no IO either, measured 2026-12-17, and
+        // that proves nothing, so it is reported as nothing playing.
+        if elapsed >= timeout || (!ioIsRunning && elapsed >= AudioEngine.ioGracePeriod) {
+            if ioIsRunning {
+                completion(.workingButNothingPlaying)
+            } else {
+                isOutputRunningElsewhere { running in
+                    completion(running ? .blockedByPermission : .workingButNothingPlaying)
+                }
+            }
             return
         }
         halQueue.asyncAfter(deadline: .now() + 0.25) {
@@ -394,6 +403,26 @@ public final class AudioEngine {
         /// The engine was stopped or rebuilt while waiting. Says nothing about
         /// the permission.
         case engineNotRunning
+    }
+
+    /// True when the output device is running for some other client. Combined
+    /// with no IO through the tap, that is the signature of a refused permission:
+    /// audio is playing and the tap is not given any of it.
+    public func isOutputRunningElsewhere(_ completion: @escaping (Bool) -> Void) {
+        halQueue.async {
+            guard let uid = self.currentDevice?.uid,
+                  let id = SystemAudioDevices.deviceID(forUID: uid) else {
+                completion(false); return
+            }
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain)
+            var running: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            let status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &running)
+            completion(status == noErr && running != 0)
+        }
     }
 
     public func waitForFirstIO(
@@ -429,7 +458,9 @@ public final class AudioEngine {
 
     // MARK: - Start and teardown (halQueue only)
 
-    private func startLocked(muting: Bool) -> Result<Void, StartFailure> {
+    /// - Parameter muteFromCreation: build the tap already muted. Only for the
+    ///   fallback in `engageMuteOnFirstIOLocked`, after IO has proven the permission.
+    private func startLocked(muting: Bool, muteFromCreation: Bool = false) -> Result<Void, StartFailure> {
         guard AudioEngine.isSupportedSystem else {
             state = .failed(reason: StartFailure.unsupportedSystemVersion.localizedDescription)
             return .failure(.unsupportedSystemVersion)
@@ -465,7 +496,8 @@ public final class AudioEngine {
             createdTap = try ProcessTap(
                 deviceUID: device.uid,
                 excludedProcessObjectIDs: excluded,
-                muteBehaviour: muting ? .mutedWhenTapped : .unmuted
+                // Unmuted at first: see the type's documentation.
+                muteBehaviour: muting && muteFromCreation ? .mutedWhenTapped : .unmuted
             )
         } catch {
             state = .failed(reason: "\(error)")
@@ -502,7 +534,7 @@ public final class AudioEngine {
         renderContext.resetCounters()
         // Only a muting tap may write to the output: with an unmuted one the
         // original audio is still playing and the user would hear it twice.
-        renderContext.outputEnabled = muting
+        renderContext.outputEnabled = muting && muteFromCreation
 
         // unowned(unsafe) so the callback does no reference counting. The context
         // outlives every callback because it is torn down only after
@@ -538,8 +570,45 @@ public final class AudioEngine {
 
         installSampleRateListenerLocked(deviceUID: device.uid)
         state = pendingConfiguration.isEnabled ? .running : .bypassed
+        if muting && !muteFromCreation {
+            engageMuteOnFirstIOLocked(tap: createdTap, startedAt: deviceStartedAt!)
+        }
         return .success(())
     }
+
+    /// Engage the mute on the first IO cycle of this engine.
+    ///
+    /// IO through the tap is proof the permission is granted (without it there
+    /// is none at all), so this is the earliest moment muting is safe. Polls,
+    /// quickly at first and then every quarter second for as long as nothing
+    /// plays; the poll is a few loads on a background queue.
+    private func engageMuteOnFirstIOLocked(tap expectedTap: ProcessTap, startedAt: Date) {
+        guard let currentTap = tap, currentTap === expectedTap, deviceStartedAt == startedAt,
+              state.isActive else { return }
+        guard renderContext.renderedFrames > 0 else {
+            let interval = Date().timeIntervalSince(startedAt) < 10 ? 0.05 : 0.25
+            halQueue.asyncAfter(deadline: .now() + interval) {
+                self.engageMuteOnFirstIOLocked(tap: expectedTap, startedAt: startedAt)
+            }
+            return
+        }
+        if firstIOLatency == nil { firstIOLatency = Date().timeIntervalSince(startedAt) }
+        do {
+            // Mute first, then output: the switch costs a gap of a few
+            // milliseconds, never a moment of doubled audio.
+            try currentTap.setMuteBehaviour(.mutedWhenTapped)
+            renderContext.outputEnabled = true
+        } catch {
+            // The live switch failed. IO has proven the permission, so rebuilding
+            // with a muting tap from the start is now allowed and safe.
+            teardownLocked()
+            _ = startLocked(muting: true, muteFromCreation: true)
+            return
+        }
+        onStateChange?(state)
+    }
+
+
 
     /// Tear everything down, in the reverse of the order it was built.
     ///

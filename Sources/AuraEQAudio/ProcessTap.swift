@@ -41,8 +41,10 @@ public final class ProcessTap {
     public private(set) var tapID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
     public let uid: String
     public let deviceUID: String
-    public let muteBehaviour: MuteBehaviour
+    public private(set) var muteBehaviour: MuteBehaviour
     public let excludedProcessCount: Int
+    /// Kept so the mute behaviour can be changed on the live tap.
+    private let tapDescription: CATapDescription
 
     /// The format the tap will deliver, read back from the tap itself rather than
     /// assumed. A device-scoped tap matches its device's stream, and that is not
@@ -82,6 +84,7 @@ public final class ProcessTap {
         description.muteBehavior = muteBehaviour.catValue
         description.uuid = UUID()
         self.uid = description.uuid.uuidString
+        self.tapDescription = description
 
         var createdID = AudioObjectID(kAudioObjectUnknown)
         let status = AudioHardwareCreateProcessTap(description, &createdID)
@@ -111,6 +114,29 @@ public final class ProcessTap {
     /// tap list refers to.
     public func readTapUID() throws -> String {
         try HALObject(tapID).readString(kAudioTapPropertyUID)
+    }
+
+    /// Change whether the tap silences the audio it captures, on the live tap.
+    ///
+    /// `kAudioTapPropertyDescription` is documented as settable on an existing tap
+    /// (AudioHardware.h). This is what lets AuraEQ start unmuted and engage the
+    /// mute only once audio is proven to be flowing, without rebuilding the tap
+    /// and aggregate device.
+    public func setMuteBehaviour(_ behaviour: MuteBehaviour) throws {
+        guard !isDestroyed else { return }
+        tapDescription.muteBehavior = behaviour.catValue
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyDescription,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var reference: Unmanaged<CATapDescription> = Unmanaged.passUnretained(tapDescription)
+        let status = AudioObjectSetPropertyData(
+            tapID, &address, 0, nil,
+            UInt32(MemoryLayout<Unmanaged<CATapDescription>>.size), &reference)
+        guard status == noErr else {
+            throw HALError(status: status, operation: "set kAudioTapPropertyDescription")
+        }
+        muteBehaviour = behaviour
     }
 
     public var sampleRate: Double { format.mSampleRate }

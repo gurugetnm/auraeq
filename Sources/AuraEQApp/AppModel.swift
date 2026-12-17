@@ -390,18 +390,23 @@ final class AppModel: ObservableObject {
                     self.alertMessage = failure.localizedDescription
                     return
                 }
-                // Wait for macOS to actually run IO. A muting tap whose IO has not
-                // started mutes nothing, so waiting costs no audio.
+                // The engine starts in an unmuted standby and engages the mute on
+                // its own when IO begins. No IO in time is only a problem if audio
+                // is playing on the device: with nothing playing there is no IO
+                // either (measured 2026-12-17), and treating that as a refused
+                // permission made every launch into silence drop the
+                // confirmation. Standby is harmless, so the engine stays up.
                 self.engine.waitForFirstIO { outcome in
                     Task { @MainActor in
-                        if outcome == .engineNotRunning { return }
-                        let blocked = outcome == .timedOut
-                        self.captureBlocked = blocked
-                        if blocked {
-                            // Do not sit there muting nothing.
-                            self.engine.stop()
-                            self.settings.audioCapturePermissionConfirmed = false
-                            self.persist()
+                        switch outcome {
+                        case .engineNotRunning:
+                            return
+                        case .started:
+                            self.captureBlocked = false
+                        case .timedOut:
+                            self.engine.isOutputRunningElsewhere { running in
+                                Task { @MainActor in self.captureBlocked = running }
+                            }
                         }
                     }
                 }
@@ -440,6 +445,11 @@ final class AppModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.diagnostics = diagnostics
+                // IO arriving later (playback started after a quiet launch)
+                // clears a blocked warning raised while nothing was flowing.
+                if self.captureBlocked, diagnostics.renderedFrames > 0 {
+                    self.captureBlocked = false
+                }
                 if self.tapSampleRate != diagnostics.tapSampleRate {
                     self.tapSampleRate = diagnostics.tapSampleRate
                 }
