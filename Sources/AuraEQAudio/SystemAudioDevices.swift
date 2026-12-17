@@ -219,6 +219,42 @@ public enum SystemAudioDevices {
         )
     }
 
+    /// Fires when a device starts or stops running for any client. Used while
+    /// AuraEQ is dormant: another process starting playback is what wakes it.
+    public static func observeRunningSomewhere(
+        deviceID: AudioObjectID,
+        queue: DispatchQueue,
+        handler: @escaping () -> Void
+    ) throws -> ListenerToken {
+        try ListenerToken(
+            objectID: deviceID,
+            selector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            scope: kAudioObjectPropertyScopeGlobal,
+            queue: queue,
+            handler: handler
+        )
+    }
+
+    /// Whether any audio process not in `excluded` is running output right now.
+    ///
+    /// `kAudioProcessPropertyIsRunningOutput` is per process, not per device. A
+    /// process playing to a different device counts too, which errs towards
+    /// keeping AuraEQ's stream: the safe direction.
+    public static func isAnyProcessRunningOutput(excluding excluded: Set<AudioObjectID>) -> Bool {
+        guard let processes = try? HALObject.system.readArray(
+            kAudioHardwarePropertyProcessObjectList, of: AudioObjectID.self) else { return true }
+        for process in processes where !excluded.contains(process) {
+            var address = HALObject.address(kAudioProcessPropertyIsRunningOutput)
+            var running: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            if AudioObjectGetPropertyData(process, &address, 0, nil, &size, &running) == noErr,
+               running != 0 {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Fires when a device's sample rate changes under us, which happens when an
     /// application asks for a rate the device can switch to.
     public static func observeSampleRate(

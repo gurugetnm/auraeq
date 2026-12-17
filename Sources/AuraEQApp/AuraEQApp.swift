@@ -152,7 +152,8 @@ struct MenuBarContentView: View {
         switch model.engineState {
         case .stopped: return "Not processing audio"
         case .starting: return "Starting…"
-        case .running: return "Equalising"
+        case .running: return model.engineActivity == .waitingForAudio
+            ? "Ready, waiting for audio" : "Equalising"
         case .bypassed: return "Bypassed"
         case .failed(let reason): return "Stopped: \(reason)"
         }

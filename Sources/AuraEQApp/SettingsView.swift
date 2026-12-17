@@ -66,6 +66,25 @@ struct GeneralSettingsView: View {
                     get: { model.settings.automaticPreamp },
                     set: { model.settings.automaticPreamp = $0; model.applyConfiguration() }
                 ))
+                Toggle("Bluetooth multipoint compatibility", isOn: Binding(
+                    get: { model.settings.bluetoothMultipointCompatibility },
+                    set: { model.settings.bluetoothMultipointCompatibility = $0; model.applyIdlePolicy() }
+                ))
+                .help("When nothing is playing on the Mac, AuraEQ lets go of Bluetooth headphones, "
+                      + "so a multipoint headset can switch to your phone. It picks up again as "
+                      + "soon as the Mac plays audio.")
+                if model.settings.bluetoothMultipointCompatibility {
+                    Picker("Release the headphones after", selection: Binding(
+                        get: { model.settings.releaseOutputAfterSeconds },
+                        set: { model.settings.releaseOutputAfterSeconds = $0; model.applyIdlePolicy() }
+                    )) {
+                        Text("1 second of silence").tag(1.0)
+                        Text("2 seconds").tag(2.0)
+                        Text("5 seconds").tag(5.0)
+                        Text("15 seconds").tag(15.0)
+                        Text("1 minute").tag(60.0)
+                    }
+                }
                 Toggle("Keep presets as loud as Flat", isOn: Binding(
                     get: { model.settings.matchPresetVolume },
                     set: { model.settings.matchPresetVolume = $0; model.applyConfiguration() }
@@ -254,7 +273,8 @@ struct DiagnosticsView: View {
         switch model.engineState {
         case .stopped: return "Stopped"
         case .starting: return "Starting"
-        case .running: return "Running"
+        case .running: return model.engineActivity == .waitingForAudio
+            ? "Running, waiting for audio (output released)" : "Running"
         case .bypassed: return "Bypassed"
         case .failed(let reason): return "Failed: \(reason)"
         }

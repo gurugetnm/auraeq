@@ -51,6 +51,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// output limiter catch peaks (true), or cancel the whole boost so the limiter
     /// never acts, at the cost of quieter presets (false).
     public var matchPresetVolume: Bool
+    /// Release a Bluetooth output when nothing is playing, so a multipoint
+    /// headphone can switch to its other source. See `OutputIdlePolicy`.
+    public var bluetoothMultipointCompatibility: Bool
+    /// How long the Mac must be idle before the output is released.
+    public var releaseOutputAfterSeconds: Double
     /// Bypass the EQ entirely when the output is not a recognised headphone.
     public var bypassOnUnknownDevice: Bool
     public var showMenuBarIcon: Bool
@@ -71,6 +76,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         restorePreviousPreset: Bool = true,
         automaticPreamp: Bool = true,
         matchPresetVolume: Bool = true,
+        bluetoothMultipointCompatibility: Bool = true,
+        releaseOutputAfterSeconds: Double = OutputIdlePolicy.defaultReleaseAfter,
         bypassOnUnknownDevice: Bool = false,
         showMenuBarIcon: Bool = true,
         showMainWindowAtLaunch: Bool = true,
@@ -87,6 +94,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.restorePreviousPreset = restorePreviousPreset
         self.automaticPreamp = automaticPreamp
         self.matchPresetVolume = matchPresetVolume
+        self.bluetoothMultipointCompatibility = bluetoothMultipointCompatibility
+        self.releaseOutputAfterSeconds = releaseOutputAfterSeconds
         self.bypassOnUnknownDevice = bypassOnUnknownDevice
         self.showMenuBarIcon = showMenuBarIcon
         self.showMainWindowAtLaunch = showMainWindowAtLaunch
@@ -98,6 +107,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public static let `default` = AppSettings()
+
+    public var outputIdlePolicy: OutputIdlePolicy {
+        OutputIdlePolicy(isEnabled: bluetoothMultipointCompatibility,
+                         releaseAfter: releaseOutputAfterSeconds,
+                         bluetoothOnly: true)
+    }
 
     // Decoding tolerates a file written by an older build: every key is optional and
     // falls back to the default, so a missing field degrades to a default rather
@@ -121,6 +136,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         restorePreviousPreset = value(.restorePreviousPreset, fallback.restorePreviousPreset)
         automaticPreamp = value(.automaticPreamp, fallback.automaticPreamp)
         matchPresetVolume = value(.matchPresetVolume, fallback.matchPresetVolume)
+        bluetoothMultipointCompatibility = value(.bluetoothMultipointCompatibility,
+                                                 fallback.bluetoothMultipointCompatibility)
+        releaseOutputAfterSeconds = value(.releaseOutputAfterSeconds, fallback.releaseOutputAfterSeconds)
         bypassOnUnknownDevice = value(.bypassOnUnknownDevice, fallback.bypassOnUnknownDevice)
         showMenuBarIcon = value(.showMenuBarIcon, fallback.showMenuBarIcon)
         showMainWindowAtLaunch = value(.showMainWindowAtLaunch, fallback.showMainWindowAtLaunch)

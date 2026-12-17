@@ -27,6 +27,8 @@ final class AppModel: ObservableObject {
     @Published var settings: AppSettings
     @Published var library: PresetLibrary
     @Published var engineState: AudioEngine.State = .stopped
+    /// Finer lifecycle: waiting for audio (output released), processing, ….
+    @Published private(set) var engineActivity: AudioEngine.Activity = .idle
     @Published var deviceState: OutputDeviceState = .none
     @Published var availableDevices: [AudioDeviceDescriptor] = []
     @Published var diagnostics: AudioEngine.Diagnostics?
@@ -78,6 +80,15 @@ final class AppModel: ObservableObject {
                 + "look at it."
         }
 
+        engine.onActivityChange = { [weak self] activity in
+            // The uptime is taken here, on halQueue, so the logged time is when
+            // the transition happened rather than when the main actor got to it.
+            let uptime = ProcessInfo.processInfo.systemUptime
+            Task { @MainActor in
+                self?.engineActivity = activity
+                self?.debugDiagnostics?.note("activity", "\(activity.rawValue)@\(uptime)")
+            }
+        }
         engine.onStateChange = { [weak self] state in
             Task { @MainActor in
                 guard let self else { return }
@@ -110,9 +121,16 @@ final class AppModel: ObservableObject {
             settings.selectedPresetID = BuiltInPresets.Identifier.flat
         }
         applyConfiguration()
+        engine.setIdlePolicy(settings.outputIdlePolicy)
         if settings.audioCapturePermissionConfirmed {
             startEngine()
         }
+    }
+
+    /// Push the multipoint / idle-release settings to the engine and save them.
+    func applyIdlePolicy() {
+        engine.setIdlePolicy(settings.outputIdlePolicy)
+        persist()
     }
 
     func shutDown() {

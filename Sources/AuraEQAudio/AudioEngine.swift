@@ -46,6 +46,31 @@ public final class AudioEngine {
         }
     }
 
+    /// What a built engine is doing, finer than `State`.
+    ///
+    /// The lifecycle, in the terms of the multipoint work (docs/RELIABILITY_REPORT.md):
+    /// Idle = `State.stopped`; Error = `State.failed`; Bypassed = `State.bypassed`;
+    /// Processing, Suspended (`waitingForAudio`), Suspending, Resuming and
+    /// Recovering are below. Suspending and resuming are transient: each is one
+    /// pass on `halQueue`, never anything on the audio thread.
+    public enum Activity: String, Equatable, Sendable {
+        /// No engine built. System audio is untouched.
+        case idle
+        /// Tap and aggregate built and started, but no IO is running because
+        /// nothing is playing, so the output device is released (a Bluetooth
+        /// stream closes). The tap is unmuted and AuraEQ's output silent, so
+        /// this state can never mute anything. The first IO wakes it.
+        case waitingForAudio
+        /// IO running, tap muted, equalising (or bypassing).
+        case processing
+        /// Releasing the output after the Mac went idle.
+        case suspending
+        /// IO started again; engaging the mute.
+        case resuming
+        /// Rebuilding after a device, rate or system change.
+        case recovering
+    }
+
     /// Why the engine cannot run, in terms that can be shown to a user.
     public enum StartFailure: Error, LocalizedError, Equatable {
         case noOutputDevice
@@ -104,6 +129,11 @@ public final class AudioEngine {
         public var limitedBlocks: UInt64 = 0
         /// Constant delay the kernel adds (the limiter's look-ahead), in frames.
         public var kernelLatencyFrames: Int = 0
+        public var activity: Activity = .idle
+        /// Times the output was released because the Mac went idle.
+        public var suspendCount: UInt64 = 0
+        /// Times processing resumed after such a release.
+        public var resumeCount: UInt64 = 0
         /// How many of this process's audio objects the current tap excludes.
         /// Must be at least 1 while muting, or AuraEQ would capture itself.
         public var excludedProcessCount: Int?
@@ -162,6 +192,32 @@ public final class AudioEngine {
     /// Called on `halQueue` whenever the engine's state changes. The app is
     /// responsible for hopping to the main actor.
     public var onStateChange: ((State) -> Void)?
+
+    private var activity: Activity = .idle {
+        didSet {
+            guard activity != oldValue else { return }
+            onActivityChange?(activity)
+        }
+    }
+    /// Called on `halQueue` whenever `Activity` changes.
+    public var onActivityChange: ((Activity) -> Void)?
+
+    // MARK: Idle release (Bluetooth multipoint)
+
+    private var idlePolicy = OutputIdlePolicy()
+    private var idleTracker = OutputIdleTracker(policy: OutputIdlePolicy())
+    private var idleTimer: DispatchSourceTimer?
+    private static let idlePollInterval: TimeInterval = 0.5
+    /// Listens for the output device starting while the engine is dormant.
+    private var dormantListener: SystemAudioDevices.ListenerToken?
+    /// Each wait for first IO carries a generation, so a listener wake-up can
+    /// replace a slow poll chain instead of running beside it.
+    private var engageGeneration: UInt64 = 0
+    private var dormantListenerSerial: UInt64 = 0
+    private var fastPollUntil: Date = .distantPast
+    private var suspendCount: UInt64 = 0
+    private var resumeCount: UInt64 = 0
+    private var hasSuspendedSinceStart = false
     /// Called when the output device changes, so the app can switch profiles.
     public var onOutputDeviceChange: ((AudioDeviceDescriptor?) -> Void)?
 
@@ -185,6 +241,16 @@ public final class AudioEngine {
     //
     // All of these are asynchronous because every one of them ends in a HAL call
     // that must not run on the caller's thread if that thread is the main one.
+
+    /// When to release the output while nothing plays. See `OutputIdlePolicy`.
+    public func setIdlePolicy(_ policy: OutputIdlePolicy) {
+        halQueue.async {
+            guard policy != self.idlePolicy else { return }
+            self.idlePolicy = policy
+            self.idleTracker = OutputIdleTracker(policy: policy)
+            self.updateIdleMonitorLocked()
+        }
+    }
 
     public func setCaptureConfirmed(_ confirmed: Bool) {
         halQueue.async { self.captureConfirmed = confirmed }
@@ -244,6 +310,9 @@ public final class AudioEngine {
                 clipEvents: self.kernel.clipEvents,
                 limitedBlocks: self.kernel.limitedBlocks,
                 kernelLatencyFrames: self.kernel.latencyFrames,
+                activity: self.activity,
+                suspendCount: self.suspendCount,
+                resumeCount: self.resumeCount,
                 excludedProcessCount: self.tap?.excludedProcessCount,
                 tapIsMuting: self.tap.map { $0.muteBehaviour == .mutedWhenTapped && self.renderContext.outputEnabled },
                 firstIOLatency: self.firstIOLatency
@@ -571,7 +640,15 @@ public final class AudioEngine {
         installSampleRateListenerLocked(deviceUID: device.uid)
         state = pendingConfiguration.isEnabled ? .running : .bypassed
         if muting && !muteFromCreation {
-            engageMuteOnFirstIOLocked(tap: createdTap, startedAt: deviceStartedAt!)
+            activity = .waitingForAudio
+            engageGeneration &+= 1
+            engageMuteOnFirstIOLocked(tap: createdTap, startedAt: deviceStartedAt!,
+                                      generation: engageGeneration)
+        } else if muting {
+            activity = .processing
+            updateIdleMonitorLocked()
+        } else {
+            activity = .waitingForAudio
         }
         return .success(())
     }
@@ -582,22 +659,43 @@ public final class AudioEngine {
     /// is none at all), so this is the earliest moment muting is safe. Polls,
     /// quickly at first and then every quarter second for as long as nothing
     /// plays; the poll is a few loads on a background queue.
-    private func engageMuteOnFirstIOLocked(tap expectedTap: ProcessTap, startedAt: Date) {
-        guard let currentTap = tap, currentTap === expectedTap, deviceStartedAt == startedAt,
-              state.isActive else { return }
+    private func engageMuteOnFirstIOLocked(tap expectedTap: ProcessTap, startedAt: Date,
+                                           generation: UInt64) {
+        guard generation == engageGeneration, let currentTap = tap, currentTap === expectedTap,
+              deviceStartedAt == startedAt, state.isActive else { return }
         guard renderContext.renderedFrames > 0 else {
-            let interval = Date().timeIntervalSince(startedAt) < 10 ? 0.05 : 0.25
+            // Poll quickly just after a start and just after the device starts
+            // running for someone; otherwise sleep, with a listener to wake us.
+            // A dormant engine then costs one wake-up every few seconds.
+            let now = Date()
+            let interval: TimeInterval
+            if now < fastPollUntil {
+                interval = 0.01
+            } else if now.timeIntervalSince(startedAt) < 10 {
+                interval = 0.05
+            } else {
+                installDormantListenerLocked()
+                interval = 2.0
+            }
             halQueue.asyncAfter(deadline: .now() + interval) {
-                self.engageMuteOnFirstIOLocked(tap: expectedTap, startedAt: startedAt)
+                self.engageMuteOnFirstIOLocked(tap: expectedTap, startedAt: startedAt,
+                                               generation: generation)
             }
             return
         }
+        activity = .resuming
+        dormantListener = nil
+        dormantListenerSerial &+= 1
         if firstIOLatency == nil { firstIOLatency = Date().timeIntervalSince(startedAt) }
         do {
             // Mute first, then output: the switch costs a gap of a few
             // milliseconds, never a moment of doubled audio.
             try currentTap.setMuteBehaviour(.mutedWhenTapped)
             renderContext.outputEnabled = true
+            if hasSuspendedSinceStart { resumeCount &+= 1 }
+            activity = .processing
+            idleTracker.reset()
+            updateIdleMonitorLocked()
         } catch {
             // The live switch failed. IO has proven the permission, so rebuilding
             // with a muting tap from the start is now allowed and safe.
@@ -610,6 +708,85 @@ public final class AudioEngine {
 
 
 
+    /// While dormant, wake as soon as the output device starts running for any
+    /// client: that is another process starting playback, and our IO follows.
+    ///
+    /// The handler wakes whatever engine is current when it runs, never one it
+    /// captured: a notification queued before the token was released can still
+    /// arrive after a rebuild. Measured 2026-12-17: a handler that captured the
+    /// previous engine's tap killed the new engine's wait, which left it with IO
+    /// running and the mute never engaged, holding the stream open again.
+    private func installDormantListenerLocked() {
+        guard dormantListener == nil, let uid = currentDevice?.uid,
+              let deviceID = SystemAudioDevices.deviceID(forUID: uid) else { return }
+        dormantListenerSerial &+= 1
+        let serial = dormantListenerSerial
+        dormantListener = try? SystemAudioDevices.observeRunningSomewhere(
+            deviceID: deviceID, queue: notificationQueue
+        ) { [weak self] in
+            guard let self else { return }
+            self.halQueue.async {
+                guard serial == self.dormantListenerSerial, self.dormantListener != nil,
+                      self.activity == .waitingForAudio,
+                      let tap = self.tap, let startedAt = self.deviceStartedAt else { return }
+                self.fastPollUntil = Date().addingTimeInterval(3)
+                self.engageGeneration &+= 1
+                self.engageMuteOnFirstIOLocked(tap: tap, startedAt: startedAt,
+                                               generation: self.engageGeneration)
+            }
+        }
+    }
+
+    /// Run the idle monitor exactly when it is needed: processing, on an output
+    /// the policy covers.
+    private func updateIdleMonitorLocked() {
+        let isBluetooth = currentDevice?.transport == .bluetooth
+        let wanted = activity == .processing && idlePolicy.applies(toBluetooth: isBluetooth)
+        if wanted, idleTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: halQueue)
+            timer.schedule(deadline: .now() + AudioEngine.idlePollInterval,
+                           repeating: AudioEngine.idlePollInterval,
+                           leeway: .milliseconds(100))
+            timer.setEventHandler { [weak self] in self?.idleTickLocked() }
+            idleTracker.reset()
+            idleTimer = timer
+            timer.resume()
+        } else if !wanted, let timer = idleTimer {
+            timer.cancel()
+            idleTimer = nil
+        }
+    }
+
+    private func idleTickLocked() {
+        guard activity == .processing, let rate = tap?.sampleRate, rate > 0 else { return }
+        let silentSeconds = Double(renderContext.consecutiveSilentBlocks)
+            * Double(renderContext.lastBlockFrames) / rate
+        let inputSilent = silentSeconds >= AudioEngine.idlePollInterval
+        let otherAudio = SystemAudioDevices.isAnyProcessRunningOutput(
+            excluding: Set(AudioEngine.ownProcessObjectIDs()))
+        let now = ProcessInfo.processInfo.systemUptime
+        if idleTracker.observe(otherAudioRunning: otherAudio, inputSilent: inputSilent, at: now) {
+            suspendLocked()
+        }
+    }
+
+    /// Release the output: rebuild into the dormant standby, which holds no
+    /// stream open and wakes by itself when audio starts. Settings and the
+    /// selected configuration live in `pendingConfiguration` and carry over.
+    ///
+    /// If the rebuild fails, nothing of ours is left, which is native system
+    /// audio; a normal restart is then scheduled.
+    private func suspendLocked() {
+        activity = .suspending
+        suspendCount &+= 1
+        hasSuspendedSinceStart = true
+        teardownLocked()
+        if case .failure = startLocked(muting: true) {
+            activity = .idle
+            scheduleRestart(reason: "recover after releasing the output")
+        }
+    }
+
     /// Tear everything down, in the reverse of the order it was built.
     ///
     /// Stopping the device before destroying the IOProc, and destroying the
@@ -617,6 +794,12 @@ public final class AudioEngine {
     /// freed memory. Each step is independently safe to repeat.
     private func teardownLocked() {
         sampleRateListener = nil
+        dormantListener = nil
+        dormantListenerSerial &+= 1
+        idleTimer?.cancel()
+        idleTimer = nil
+        engageGeneration &+= 1
+        activity = .idle
         if let aggregate, let ioProcID {
             if isDeviceStarted { AudioDeviceStop(aggregate.deviceID, ioProcID) }
             AudioDeviceDestroyIOProcID(aggregate.deviceID, ioProcID)
@@ -674,8 +857,10 @@ public final class AudioEngine {
             queue: notificationQueue
         ) { [weak self] in
             // A rate change invalidates every filter coefficient, so the only
-            // correct response is to rebuild on the new rate.
-            self?.scheduleRestart(reason: "sample rate changed")
+            // correct response is to rebuild on the new rate. On halQueue: this
+            // block runs on notificationQueue, and restart state is halQueue's.
+            guard let self else { return }
+            self.halQueue.async { self.scheduleRestart(reason: "sample rate changed") }
         }
     }
 
@@ -704,6 +889,7 @@ public final class AudioEngine {
     /// failing three times on the way.
     private func scheduleRestart(reason: String) {
         restartWorkItem?.cancel()
+        activity = .recovering
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.teardownLocked()

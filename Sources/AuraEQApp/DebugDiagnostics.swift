@@ -41,11 +41,13 @@ final class DebugDiagnostics {
             .appendingPathComponent("Library/Logs/AuraEQ", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let log = directory.appendingPathComponent("diagnostics.jsonl")
-        if !FileManager.default.fileExists(atPath: log.path) {
-            FileManager.default.createFile(atPath: log.path, contents: nil)
+        // O_APPEND: two instances overlapping at a relaunch each kept their own
+        // offset and overwrote each other's lines. With O_APPEND every write
+        // lands at the current end, and a line is one write.
+        let descriptor = open(log.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        if descriptor >= 0 {
+            logHandle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         }
-        logHandle = try? FileHandle(forWritingTo: log)
-        _ = try? logHandle?.seekToEnd()
         write(["event": "launch", "pid": Int(getpid())])
 
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -84,6 +86,9 @@ final class DebugDiagnostics {
             "limitedBlocks": d.limitedBlocks,
             "limiterGainReductionDB": engine.currentLimiterGainReductionDB(),
             "kernelLatencyFrames": d.kernelLatencyFrames,
+            "activity": d.activity.rawValue,
+            "suspendCount": d.suspendCount,
+            "resumeCount": d.resumeCount,
             "hasReceivedAudio": d.hasReceivedAudio,
             "excludedProcesses": d.excludedProcessCount ?? NSNull(),
             "tapIsMuting": d.tapIsMuting ?? NSNull(),
@@ -123,14 +128,18 @@ final class DebugDiagnostics {
         return result
     }
 
+    /// Record a lifecycle event, timestamped with system uptime.
+    func note(_ event: String, _ value: String) {
+        write(["event": event, "value": value])
+    }
+
     private func write(_ object: [String: Any]) {
         var object = object
         object["t"] = ISO8601DateFormatter().string(from: Date())
         object["uptime"] = ProcessInfo.processInfo.systemUptime
         guard let data = try? JSONSerialization.data(withJSONObject: object,
                                                      options: [.sortedKeys]) else { return }
-        logHandle?.write(data)
-        logHandle?.write(Data([0x0A]))
+        logHandle?.write(data + Data([0x0A]))
     }
 
     // MARK: Commands

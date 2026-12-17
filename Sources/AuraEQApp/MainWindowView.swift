@@ -153,7 +153,9 @@ struct DeviceHeaderView: View {
             let transport = model.deviceState.device?.transport.displayName ?? ""
             let rate = model.tapSampleRate
             let rateText = rate.map { String(format: "%.1f kHz", $0 / 1_000) } ?? ""
-            return [transport, rateText, "equalising"].filter { !$0.isEmpty }.joined(separator: " · ")
+            let doing = model.engineActivity == .waitingForAudio
+                ? "ready, headphones released until audio plays" : "equalising"
+            return [transport, rateText, doing].filter { !$0.isEmpty }.joined(separator: " · ")
         case .bypassed:
             return "Bypassed — audio is passing through unchanged"
         case .starting:
