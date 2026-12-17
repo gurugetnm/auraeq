@@ -226,6 +226,19 @@ public struct PresetLibrary: Equatable, Sendable {
         userPresets.remove(at: index)
     }
 
+    /// The preset `id` was copied from, if it still exists.
+    public func source(of id: UUID) -> Preset? {
+        guard let derived = preset(id: id)?.derivedFromID, derived != id else { return nil }
+        return preset(id: derived)
+    }
+
+    /// Put back the values of the preset this one was copied from. The preset
+    /// stays the user's own; only its configuration changes.
+    public mutating func revertToSource(id: UUID) throws {
+        guard let source = source(of: id) else { throw MutationError.presetNotFound }
+        try update(id: id, configuration: EQConfigurationBox(source.configuration))
+    }
+
     public mutating func update(id: UUID, configuration: EQConfigurationBox) throws {
         guard let index = userPresets.firstIndex(where: { $0.id == id }) else {
             if let builtIn = BuiltInPresets.preset(id: id) {

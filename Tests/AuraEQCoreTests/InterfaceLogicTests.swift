@@ -266,3 +266,38 @@ struct InterfaceSettingsTests {
         #expect(clamped.appearance == .system)
     }
 }
+
+struct PresetRevertTests {
+    @Test("An edited copy can be put back to the values of the preset it came from")
+    func revertsToSource() throws {
+        var library = PresetLibrary()
+        let target = try library.editableTarget(for: BuiltInPresets.Identifier.deepBass)
+        #expect(target.preset.derivedFromID == BuiltInPresets.Identifier.deepBass)
+        var edited = target.preset.configuration
+        edited.graphicGainsDB[0] = -9
+        try library.update(id: target.preset.id, configuration: EQConfigurationBox(edited))
+        try library.revertToSource(id: target.preset.id)
+        let reverted = try #require(library.preset(id: target.preset.id))
+        #expect(reverted.configuration == BuiltInPresets.preset(id: BuiltInPresets.Identifier.deepBass)?.configuration)
+        #expect(reverted.provenance == .user)
+    }
+
+    @Test("A preset with no surviving source cannot be reverted")
+    func noSource() throws {
+        var library = PresetLibrary()
+        let mine = library.add(Preset(name: "Mine", provenance: .user, configuration: .flat))
+        #expect(library.source(of: mine.id) == nil)
+        #expect(throws: PresetLibrary.MutationError.presetNotFound) { try library.revertToSource(id: mine.id) }
+    }
+
+    @Test("A preset file written before derivedFromID existed still decodes")
+    func olderPresetDecodes() throws {
+        let preset = Preset(name: "Old", provenance: .user, configuration: .flat)
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(preset)) as! [String: Any]
+        object.removeValue(forKey: "derivedFromID")
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(Preset.self, from: data)
+        #expect(decoded.derivedFromID == nil)
+        #expect(decoded.name == "Old")
+    }
+}

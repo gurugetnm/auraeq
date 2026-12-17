@@ -51,6 +51,9 @@ public struct Preset: Codable, Equatable, Sendable, Identifiable {
     public var headphoneModelKey: String?
     public var createdAt: Date
     public var modifiedAt: Date
+    /// The preset this one was copied from, when it was made by duplicating or
+    /// editing another. Lets "Reset" put back the original's values.
+    public var derivedFromID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -61,7 +64,8 @@ public struct Preset: Codable, Equatable, Sendable, Identifiable {
         isBuiltIn: Bool = false,
         headphoneModelKey: String? = nil,
         createdAt: Date = Date(),
-        modifiedAt: Date = Date()
+        modifiedAt: Date = Date(),
+        derivedFromID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -72,6 +76,7 @@ public struct Preset: Codable, Equatable, Sendable, Identifiable {
         self.headphoneModelKey = headphoneModelKey
         self.createdAt = createdAt
         self.modifiedAt = modifiedAt
+        self.derivedFromID = derivedFromID
     }
 
     /// A user-owned copy, as made by "Duplicate".
@@ -85,7 +90,8 @@ public struct Preset: Codable, Equatable, Sendable, Identifiable {
             isBuiltIn: false,
             headphoneModelKey: headphoneModelKey,
             createdAt: Date(),
-            modifiedAt: Date()
+            modifiedAt: Date(),
+            derivedFromID: id
         )
     }
 }
