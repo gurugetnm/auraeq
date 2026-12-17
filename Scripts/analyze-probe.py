@@ -48,6 +48,10 @@ def analyse(label):
     x = np.fromfile(base + ".in.f32", dtype=np.float32).astype(np.float64)
     y = np.fromfile(base + ".out.f32", dtype=np.float32).astype(np.float64)
     fs = meta["sampleRate"]
+    # The kernel delays its output by a fixed look-ahead; align before comparing.
+    delay = int(meta.get("latencyFrames", 0) or 0)
+    if delay > 0:
+        x, y = x[:-delay], y[delay:]
     designed = np.array(meta["designedDB"]) if meta["designedDB"] else None
     # Two resolutions: long segments for the bass, where bins are otherwise wider
     # than a third of an octave, shorter (more averages) above.

@@ -315,7 +315,23 @@ struct PreampView: View {
                 set: { model.settings.automaticPreamp = $0; model.applyConfiguration() }
             ))
             .controlSize(.small)
-            .help("Attenuate by just enough to keep the equaliser's boosts from clipping.")
+            .help("Set the preamp for you. Turn off to set it by hand.")
+
+            if model.settings.automaticPreamp {
+                Picker("", selection: Binding(
+                    get: { model.settings.matchPresetVolume },
+                    set: { model.settings.matchPresetVolume = $0; model.applyConfiguration() }
+                )) {
+                    Text("Match volume").tag(true)
+                    Text("Maximum headroom").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .help(model.settings.matchPresetVolume
+                      ? "Presets play about as loud as Flat. A limiter catches the peaks a boost would push past full scale, so nothing clips."
+                      : "The preamp cancels the whole boost, so the limiter never acts. Presets with big boosts sound quieter than Flat.")
+            }
 
             HStack {
                 Slider(
@@ -337,13 +353,25 @@ struct PreampView: View {
                 for: model.composedConfiguration,
                 sampleRate: model.tapSampleRate ?? 48_000
             )
-            Text(headroom > 0.05
-                 ? String(format: "This setting boosts by up to %.1f dB, so it needs that much headroom.", headroom)
-                 : "This setting only cuts, so it needs no headroom.")
+            Text(preampExplanation(headroom: headroom))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+extension PreampView {
+    func preampExplanation(headroom: Double) -> String {
+        guard model.settings.eqEnabled, !model.composedConfiguration.isFlat else {
+            return "Flat: no filtering, no preamp, no limiting."
+        }
+        if model.settings.automaticPreamp && model.settings.matchPresetVolume {
+            return String(format: "Boosts by up to %.1f dB. The preamp keeps this preset about as loud as Flat, and the limiter catches any peak that would go past full scale.", headroom)
+        }
+        return headroom > 0.05
+            ? String(format: "This setting boosts by up to %.1f dB, so it needs that much headroom.", headroom)
+            : "This setting only cuts, so it needs no headroom."
     }
 }
 

@@ -21,6 +21,8 @@ public enum EQComposer {
         public var correctionStrength: Double
         public var masterEnabled: Bool
         public var automaticPreamp: Bool
+        /// With the automatic preamp: volume-matched (true) or maximum headroom.
+        public var matchVolume: Bool
         public var manualPreampDB: Double
 
         public init(
@@ -30,6 +32,7 @@ public enum EQComposer {
             correctionStrength: Double = 1.0,
             masterEnabled: Bool = true,
             automaticPreamp: Bool = true,
+            matchVolume: Bool = true,
             manualPreampDB: Double = 0
         ) {
             self.preset = preset
@@ -38,6 +41,7 @@ public enum EQComposer {
             self.correctionStrength = correctionStrength
             self.masterEnabled = masterEnabled
             self.automaticPreamp = automaticPreamp
+            self.matchVolume = matchVolume
             self.manualPreampDB = manualPreampDB
         }
     }
@@ -64,7 +68,8 @@ public enum EQComposer {
     public static func compose(_ input: Input) -> Result {
         var configuration = input.preset.configuration
         configuration.isEnabled = input.masterEnabled
-        configuration.preampMode = input.automaticPreamp ? .automatic : .manual
+        configuration.preampMode = !input.automaticPreamp ? .manual
+            : input.matchVolume ? .volumeMatched : .automatic
         configuration.manualPreampDB = input.manualPreampDB
 
         let presetIsCorrection = input.preset.provenance == .measurementBased

@@ -66,6 +66,13 @@ struct GeneralSettingsView: View {
                     get: { model.settings.automaticPreamp },
                     set: { model.settings.automaticPreamp = $0; model.applyConfiguration() }
                 ))
+                Toggle("Keep presets as loud as Flat", isOn: Binding(
+                    get: { model.settings.matchPresetVolume },
+                    set: { model.settings.matchPresetVolume = $0; model.applyConfiguration() }
+                ))
+                .disabled(!model.settings.automaticPreamp)
+                .help("On: a limiter catches the peaks a boost would push past full scale. "
+                      + "Off: the preamp cancels the whole boost, so presets with big boosts sound quieter.")
             }
 
             Section("Settings file") {

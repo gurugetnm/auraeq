@@ -98,21 +98,27 @@ struct EQComposerTests {
             for: manual.configuration, sampleRate: 48_000) == -3)
     }
 
-    @Test("A composed configuration with the correction layer still cannot clip")
-    func composedConfigurationStaysSafe() {
+    @Test("With maximum headroom, a composed configuration with the correction layer cannot clip",
+          arguments: [false, true])
+    func composedConfigurationStaysSafe(matchVolume: Bool) {
+        // Maximum headroom: the curve itself never exceeds 0 dB. Volume matched:
+        // it may, by at most the limiter depth, and the limiter takes the rest
+        // (kernel tests prove no sample passes its threshold).
+        let ceiling = matchVolume ? PreampCalculator.maximumLimiterDepthDB + 0.01 : 0.01
         for identifier in BuiltInPresets.all.map(\.id) {
             let preset = BuiltInPresets.preset(id: identifier)!
             let result = EQComposer.compose(EQComposer.Input(
                 preset: preset,
                 correction: BuiltInCorrections.sonyWH1000XM5,
                 applyCorrection: true,
-                automaticPreamp: true
+                automaticPreamp: true,
+                matchVolume: matchVolume
             ))
             let curve = FrequencyResponse.curveDB(
                 configuration: result.configuration,
                 frequencies: FrequencyResponse.logSpacedFrequencies(count: 512),
                 sampleRate: 48_000)
-            #expect((curve.max() ?? 0) <= 0.01,
+            #expect((curve.max() ?? 0) <= ceiling,
                     Comment(rawValue: "\(preset.name) peaks at \(curve.max() ?? 0) dB"))
         }
     }
@@ -335,5 +341,22 @@ struct PresetLibraryTests {
         let created = library.add(Preset(name: "Keep", provenance: .user, configuration: .flat))
         try library.rename(id: created.id, to: "   ")
         #expect(library.preset(id: created.id)?.name == "Keep")
+    }
+}
+
+struct PreampModeCompositionTests {
+    @Test("The automatic preamp is volume-matched by default, maximum headroom on request, manual when off")
+    func preampModes() {
+        let preset = BuiltInPresets.preset(id: BuiltInPresets.Identifier.deepBass)!
+        #expect(EQComposer.compose(.init(preset: preset)).configuration.preampMode == .volumeMatched)
+        #expect(EQComposer.compose(.init(preset: preset, matchVolume: false)).configuration.preampMode == .automatic)
+        #expect(EQComposer.compose(.init(preset: preset, automaticPreamp: false)).configuration.preampMode == .manual)
+    }
+
+    @Test("Settings written before volume matching existed decode with it on")
+    func olderSettingsDefaultToVolumeMatch() throws {
+        let old = #"{"schemaVersion":1,"automaticPreamp":true}"#.data(using: .utf8)!
+        let settings = try JSONDecoder().decode(AppSettings.self, from: old)
+        #expect(settings.matchPresetVolume)
     }
 }

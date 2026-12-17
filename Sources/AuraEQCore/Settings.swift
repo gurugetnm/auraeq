@@ -47,6 +47,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Reload the preset that was active at quit.
     public var restorePreviousPreset: Bool
     public var automaticPreamp: Bool
+    /// With the automatic preamp on: keep presets about as loud as Flat and let the
+    /// output limiter catch peaks (true), or cancel the whole boost so the limiter
+    /// never acts, at the cost of quieter presets (false).
+    public var matchPresetVolume: Bool
     /// Bypass the EQ entirely when the output is not a recognised headphone.
     public var bypassOnUnknownDevice: Bool
     public var showMenuBarIcon: Bool
@@ -66,6 +70,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         usePerDeviceProfiles: Bool = true,
         restorePreviousPreset: Bool = true,
         automaticPreamp: Bool = true,
+        matchPresetVolume: Bool = true,
         bypassOnUnknownDevice: Bool = false,
         showMenuBarIcon: Bool = true,
         showMainWindowAtLaunch: Bool = true,
@@ -81,6 +86,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.usePerDeviceProfiles = usePerDeviceProfiles
         self.restorePreviousPreset = restorePreviousPreset
         self.automaticPreamp = automaticPreamp
+        self.matchPresetVolume = matchPresetVolume
         self.bypassOnUnknownDevice = bypassOnUnknownDevice
         self.showMenuBarIcon = showMenuBarIcon
         self.showMainWindowAtLaunch = showMainWindowAtLaunch
@@ -114,6 +120,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         usePerDeviceProfiles = value(.usePerDeviceProfiles, fallback.usePerDeviceProfiles)
         restorePreviousPreset = value(.restorePreviousPreset, fallback.restorePreviousPreset)
         automaticPreamp = value(.automaticPreamp, fallback.automaticPreamp)
+        matchPresetVolume = value(.matchPresetVolume, fallback.matchPresetVolume)
         bypassOnUnknownDevice = value(.bypassOnUnknownDevice, fallback.bypassOnUnknownDevice)
         showMenuBarIcon = value(.showMenuBarIcon, fallback.showMenuBarIcon)
         showMainWindowAtLaunch = value(.showMainWindowAtLaunch, fallback.showMainWindowAtLaunch)

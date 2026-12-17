@@ -65,7 +65,10 @@ final class DebugDiagnostics {
         }
     }
 
+    private var lastLatencyFrames = 0
+
     private func writeRecord(_ d: AudioEngine.Diagnostics) {
+        lastLatencyFrames = d.kernelLatencyFrames
         let levels = engine.currentLevels()
         var record: [String: Any] = [
             "event": "tick",
@@ -78,6 +81,9 @@ final class DebugDiagnostics {
             "renderedFrames": d.renderedFrames,
             "droppedBlocks": d.droppedBlocks,
             "clipEvents": d.clipEvents,
+            "limitedBlocks": d.limitedBlocks,
+            "limiterGainReductionDB": engine.currentLimiterGainReductionDB(),
+            "kernelLatencyFrames": d.kernelLatencyFrames,
             "hasReceivedAudio": d.hasReceivedAudio,
             "excludedProcesses": d.excludedProcessCount ?? NSNull(),
             "tapIsMuting": d.tapIsMuting ?? NSNull(),
@@ -203,6 +209,7 @@ final class DebugDiagnostics {
                     "label": safeLabel, "sampleRate": capture.sampleRate,
                     "frames": capture.input.count, "preset": presetName,
                     "eqEnabled": eqEnabled, "designedDB": designed,
+                    "latencyFrames": self.lastLatencyFrames,
                 ]
                 if let data = try? JSONSerialization.data(withJSONObject: meta) {
                     try? data.write(to: base.appendingPathExtension("json"))

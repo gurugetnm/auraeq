@@ -94,6 +94,10 @@ public final class AudioEngine {
         public var consecutiveSilentBlocks: UInt64
         public var hasReceivedAudio: Bool
         public var clipEvents: UInt64
+        /// Blocks in which the output limiter reduced the gain by more than 0.1 dB.
+        public var limitedBlocks: UInt64 = 0
+        /// Constant delay the kernel adds (the limiter's look-ahead), in frames.
+        public var kernelLatencyFrames: Int = 0
         /// How many of this process's audio objects the current tap excludes.
         /// Must be at least 1 while muting, or AuraEQ would capture itself.
         public var excludedProcessCount: Int?
@@ -207,6 +211,12 @@ public final class AudioEngine {
         kernel.clipEvents
     }
 
+    /// The limiter's gain reduction in the most recent block, read without
+    /// touching `halQueue`.
+    public func currentLimiterGainReductionDB() -> Double {
+        kernel.limiterGainReductionDB
+    }
+
     public func currentState(_ completion: @escaping (State) -> Void) {
         halQueue.async { completion(self.state) }
     }
@@ -226,6 +236,8 @@ public final class AudioEngine {
                 consecutiveSilentBlocks: self.renderContext.consecutiveSilentBlocks,
                 hasReceivedAudio: self.renderContext.hasReceivedAudio,
                 clipEvents: self.kernel.clipEvents,
+                limitedBlocks: self.kernel.limitedBlocks,
+                kernelLatencyFrames: self.kernel.latencyFrames,
                 excludedProcessCount: self.tap?.excludedProcessCount,
                 tapIsMuting: self.tap.map { $0.muteBehaviour == .mutedWhenTapped },
                 firstIOLatency: self.firstIOLatency

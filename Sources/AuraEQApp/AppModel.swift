@@ -167,6 +167,7 @@ final class AppModel: ObservableObject {
             correctionStrength: correctionStrength,
             masterEnabled: settings.eqEnabled,
             automaticPreamp: settings.automaticPreamp,
+            matchVolume: settings.matchPresetVolume,
             manualPreampDB: manualPreampDB
         ))
     }
@@ -519,6 +520,11 @@ final class AppModel: ObservableObject {
 
     func clipEventCount() -> UInt64 {
         engine.currentClipEventCount()
+    }
+
+    /// The output limiter's gain reduction in the last block, in dB (≤ 0).
+    func limiterGainReductionDB() -> Double {
+        engine.currentLimiterGainReductionDB()
     }
 
     // MARK: Persistence
