@@ -16,4 +16,5 @@ if [ ! -f "$DEFAULT_PLUGIN_DIR/libTestingMacros.dylib" ] && [ -f "$CLT_PLUGIN" ]
     ARGS+=(-Xswiftc -load-plugin-library -Xswiftc "$CLT_PLUGIN")
 fi
 
-exec swift test "${ARGS[@]}" "$@"
+# bash 3.2 (macOS) treats an empty array as unbound under set -u.
+exec swift test ${ARGS[@]+"${ARGS[@]}"} "$@"
