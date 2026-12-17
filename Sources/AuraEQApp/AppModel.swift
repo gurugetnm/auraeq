@@ -63,7 +63,6 @@ final class AppModel: ObservableObject {
 
     private let store = SettingsStore()
     private let engine: AudioEngine
-    private var levelTimer: Timer?
 
     // MARK: Lifecycle
 
@@ -114,12 +113,9 @@ final class AppModel: ObservableObject {
         if settings.audioCapturePermissionConfirmed {
             startEngine()
         }
-        startLevelPolling()
     }
 
     func shutDown() {
-        levelTimer?.invalidate()
-        levelTimer = nil
         persist()
         // Synchronous so the tap is destroyed before the process exits. The tap's
         // mutedWhenTapped behaviour would restore audio anyway; this just makes it
@@ -516,51 +512,13 @@ final class AppModel: ObservableObject {
 
     // MARK: Metering
 
-    /// How many views currently show a meter. Polling runs only while one does,
-    /// so a closed window or a menu-bar-only session costs no main-thread work.
-    private var meterViewerCount = 0
-
-    func meterViewAppeared() {
-        meterViewerCount += 1
-        if meterViewerCount == 1 { startLevelPolling() }
+    /// Levels the audio thread last measured. Cheap: reads two scalars.
+    func meterLevels() -> (input: LevelReading, output: LevelReading) {
+        engine.currentLevels()
     }
 
-    func meterViewDisappeared() {
-        meterViewerCount = max(0, meterViewerCount - 1)
-        if meterViewerCount == 0 {
-            levelTimer?.invalidate()
-            levelTimer = nil
-            meters.clear()
-        }
-    }
-
-    private func startLevelPolling() {
-        levelTimer?.invalidate()
-        // 20 Hz. The meters read values the audio thread wrote; nothing on the
-        // audio thread waits for this, and only the meter views redraw.
-        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pollLevels() }
-        }
-        // Let the system coalesce wake-ups; a meter a few ms late is invisible.
-        timer.tolerance = 0.01
-        RunLoop.main.add(timer, forMode: .common)
-        levelTimer = timer
-    }
-
-    private var lastClipCount: UInt64 = 0
-
-    private func pollLevels() {
-        guard engineState.isActive, NSApp.occlusionState.contains(.visible) else {
-            meters.clear()
-            return
-        }
-        let levels = engine.currentLevels()
-        meters.update(input: levels.input, output: levels.output)
-        let clips = engine.currentClipEventCount()
-        if clips != lastClipCount {
-            lastClipCount = clips
-            meters.flashClip()
-        }
+    func clipEventCount() -> UInt64 {
+        engine.currentClipEventCount()
     }
 
     // MARK: Persistence

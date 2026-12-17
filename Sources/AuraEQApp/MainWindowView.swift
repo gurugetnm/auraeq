@@ -355,22 +355,14 @@ struct MetersView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Levels").font(.subheadline.weight(.medium))
-            MeterBars(meters: model.meters, isActive: model.engineState.isActive)
+            LevelMetersView(
+                isActive: model.engineState.isActive,
+                levels: { [model] in model.meterLevels() },
+                clipCount: { [model] in model.clipEventCount() },
+                onClip: { [model] in model.meters.flashClip() }
+            )
+            .frame(height: 78)
         }
-        .onAppear { model.meterViewAppeared() }
-        .onDisappear { model.meterViewDisappeared() }
-    }
-}
-
-/// The only views that observe `MeterModel`, so a meter poll redraws these and
-/// nothing else.
-private struct MeterBars: View {
-    @ObservedObject var meters: MeterModel
-    let isActive: Bool
-
-    var body: some View {
-        LevelMeterView(level: meters.input, isActive: isActive, label: "Input")
-        LevelMeterView(level: meters.output, isActive: isActive, label: "Output")
     }
 }
 

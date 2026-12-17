@@ -91,6 +91,7 @@ final class DebugDiagnostics {
             record["preset"] = model.selectedPreset.name
             record["eqEnabled"] = model.settings.eqEnabled
         }
+        record["appVisible"] = NSApp.occlusionState.contains(.visible)
         record.merge(DebugDiagnostics.processUsage()) { $1 }
         write(record)
     }
