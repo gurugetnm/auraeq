@@ -192,8 +192,10 @@ public struct PresetLibrary: Equatable, Sendable {
         if !source.isBuiltIn && source.provenance != .measurementBased {
             return (source, false)
         }
-        let copy = add(source.duplicated(named: "\(source.name) (edited)"))
-        return (copy, true)
+        var copy = source.duplicated(named: "\(source.name) (edited)")
+        // The source's description no longer describes the copy once it changes.
+        copy.notes = "Your edit of “\(source.name)”."
+        return (add(copy), true)
     }
 
     @discardableResult

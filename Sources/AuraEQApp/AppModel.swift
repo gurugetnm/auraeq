@@ -63,6 +63,23 @@ final class AppModel: ObservableObject {
     /// Shown in the window, so an automatic switch is never silent.
     @Published var deviceDecisionReason: String?
 
+    /// What happened when the output device last changed, as a dismissable
+    /// notice. Derived from Core Audio's device list only.
+    @Published var outputNotice: String?
+    private var previousOutputDevice: AudioDeviceDescriptor?
+    private var hasHandledFirstDevice = false
+
+    /// Two preset slots for comparing by ear. Not persisted.
+    @Published private(set) var abComparison = ABComparison()
+
+    /// Held while the user presses "Hold to bypass". Never saved, and never
+    /// changes the master switch or a device profile.
+    @Published private(set) var temporaryBypass = false
+
+    /// Debug builds only (the diagnostics default): show a status screen without
+    /// changing any real state, for screenshots. It can never unlock the EQ.
+    @Published var previewStatusOverride: EngineStatus.Kind?
+
     private let store = SettingsStore()
     private let engine: AudioEngine
 
@@ -123,11 +140,13 @@ final class AppModel: ObservableObject {
         if debugDiagnostics == nil {
             debugDiagnostics = DebugDiagnostics(model: self, engine: engine)
         }
+        applyAppearance()
         refreshDevices()
         engine.beginObservingDeviceChanges()
         if !settings.restorePreviousPreset {
             settings.selectedPresetID = BuiltInPresets.Identifier.flat
         }
+        abComparison.noteSelection(selectedPreset.id)
         applyConfiguration()
         engine.setIdlePolicy(settings.outputIdlePolicy)
         if settings.audioCapturePermissionConfirmed {
@@ -191,14 +210,21 @@ final class AppModel: ObservableObject {
             correction: activeCorrection,
             applyCorrection: appliesCorrection,
             correctionStrength: correctionStrength,
-            masterEnabled: settings.eqEnabled,
+            masterEnabled: settings.eqEnabled && !temporaryBypass,
             automaticPreamp: settings.automaticPreamp,
             matchVolume: settings.matchPresetVolume,
-            manualPreampDB: manualPreampDB
+            manualPreampDB: settings.manualPreampDB
         ))
     }
 
-    @Published var manualPreampDB: Double = 0
+    /// The preamp used when the automatic preamp is off. Persisted.
+    var manualPreampDB: Double {
+        get { settings.manualPreampDB }
+        set {
+            settings.manualPreampDB = min(max(newValue, EQConfiguration.preampRange.lowerBound),
+                                          EQConfiguration.preampRange.upperBound)
+        }
+    }
 
     var effectivePreampDB: Double {
         PreampCalculator.effectivePreampDB(
@@ -213,11 +239,26 @@ final class AppModel: ObservableObject {
             ? result.correctionSuppressionReason
             : nil
         engine.apply(result.configuration)
-        persist()
+        persistSoon()
+    }
+
+    /// Save shortly after the last change rather than on every one. A drag on a
+    /// band or a graph point changes the configuration many times a second; the
+    /// engine takes every change (it ramps), the disk only the last.
+    private var pendingSave: DispatchWorkItem?
+
+    func persistSoon() {
+        pendingSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.persist() }
+        }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
     func select(presetID: UUID) {
         settings.selectedPresetID = presetID
+        abComparison.noteSelection(presetID)
         if settings.usePerDeviceProfiles, let uid = deviceState.device?.uid {
             var profile = settings.deviceProfiles[uid]
                 ?? DeviceProfile(deviceUID: uid, deviceName: deviceState.displayName)
@@ -235,14 +276,7 @@ final class AppModel: ObservableObject {
     /// Edit the live preset's bands. Built-ins are duplicated first, so moving a
     /// slider on a shipped preset never silently rewrites it.
     func setGraphicGain(bandIndex: Int, to value: Double) {
-        var target = selectedPreset
-        if target.isBuiltIn {
-            guard let copy = try? library.duplicate(id: target.id, named: "\(target.name) (edited)") else {
-                return
-            }
-            target = copy
-            settings.selectedPresetID = copy.id
-        }
+        guard let target = editableSelectedPreset() else { return }
         var configuration = target.configuration
         var gains = configuration.graphicGainsDB
         guard bandIndex >= 0, bandIndex < gains.count else { return }
@@ -260,20 +294,181 @@ final class AppModel: ObservableObject {
         applyConfiguration()
     }
 
-    func updateParametricFilters(_ filters: [FilterSpec]) {
-        var target = selectedPreset
-        if target.isBuiltIn {
-            guard let copy = try? library.duplicate(id: target.id, named: "\(target.name) (edited)") else {
-                return
-            }
-            target = copy
-            settings.selectedPresetID = copy.id
+    /// The preset an edit goes to. Built-ins and measurement-based presets are
+    /// copied to a new user preset first, so their values and their "measured"
+    /// label are never changed (`PresetLibrary.editableTarget`).
+    private func editableSelectedPreset() -> Preset? {
+        guard let target = try? library.editableTarget(for: selectedPreset.id) else { return nil }
+        if target.isNewCopy {
+            settings.selectedPresetID = target.preset.id
+            abComparison.noteSelection(target.preset.id)
         }
+        return target.preset
+    }
+
+    func updateParametricFilters(_ filters: [FilterSpec]) {
+        guard let target = editableSelectedPreset() else { return }
         var configuration = target.configuration
         configuration.parametricFilters = filters
         try? library.update(id: target.id, configuration: EQConfigurationBox(configuration))
         settings.userPresets = library.userPresets
         applyConfiguration()
+    }
+
+    /// Set all ten bands to 0 dB.
+    func resetGraphicBands() {
+        guard selectedPreset.configuration.graphicGainsDB.contains(where: { $0 != 0 }),
+              let target = editableSelectedPreset() else { return }
+        var configuration = target.configuration
+        configuration.graphicGainsDB = GraphicEQBands.flatGains
+        try? library.update(id: target.id, configuration: EQConfigurationBox(configuration))
+        settings.userPresets = library.userPresets
+        applyConfiguration()
+    }
+
+    /// Remove every parametric filter from the selected preset.
+    func clearParametricFilters() {
+        guard !selectedPreset.configuration.parametricFilters.isEmpty else { return }
+        updateParametricFilters([])
+    }
+
+    /// The preset the selected one was copied from, when it still exists.
+    var selectedPresetSource: Preset? {
+        library.source(of: selectedPreset.id)
+    }
+
+    /// Put the selected (user) preset back to the values it was copied from.
+    func revertSelectedPreset() {
+        do {
+            try library.revertToSource(id: selectedPreset.id)
+            settings.userPresets = library.userPresets
+            applyConfiguration()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    /// Save the selected preset's own values (never the correction layer, which
+    /// would then be applied twice) as a new user preset, and select it.
+    func saveSelectedPresetAs(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let copy = try? library.duplicate(id: selectedPreset.id, named: library.uniqueName(basedOn: trimmed))
+        else { return }
+        settings.userPresets = library.userPresets
+        select(presetID: copy.id)
+    }
+
+    func duplicatePreset(id: UUID) {
+        guard let copy = try? library.duplicate(id: id) else { return }
+        settings.userPresets = library.userPresets
+        select(presetID: copy.id)
+    }
+
+    func renamePreset(id: UUID, to name: String) {
+        do {
+            try library.rename(id: id, to: name)
+            settings.userPresets = library.userPresets
+            persist()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func deletePreset(id: UUID) {
+        do {
+            try library.delete(id: id)
+            settings.userPresets = library.userPresets
+            for (uid, profile) in settings.deviceProfiles where profile.presetID == id {
+                settings.deviceProfiles[uid]?.presetID = nil
+            }
+            if settings.selectedPresetID == id {
+                settings.selectedPresetID = BuiltInPresets.Identifier.flat
+            }
+            applyConfiguration()
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func exportPreset(id: UUID, to url: URL) {
+        if id == selectedPreset.id { exportSelectedPreset(to: url); return }
+        guard let preset = library.preset(id: id) else { return }
+        do {
+            if url.pathExtension.lowercased() == "txt" {
+                let configuration = preset.configuration
+                let text = AutoEQExporter.parametricText(
+                    preampDB: PreampCalculator.effectivePreampDB(
+                        for: configuration, sampleRate: tapSampleRate ?? 48_000),
+                    filters: configuration.allFilterSpecs())
+                try text.write(to: url, atomically: true, encoding: .utf8)
+            } else {
+                try store.exportPreset(preset, to: url)
+            }
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    /// Whether a preset applies to the current output. Headphone-specific presets
+    /// are offered only for that headphone, as in the preset menu.
+    func isOffered(_ preset: Preset) -> Bool {
+        preset.headphoneModelKey == nil || preset.headphoneModelKey == deviceState.recognisedModelKey
+    }
+
+    // MARK: A/B and bypass
+
+    func activateABSlot(_ slot: ABComparison.Slot) {
+        let target = abComparison.activate(slot, currentPresetID: selectedPreset.id,
+                                           exists: { [library] in library.preset(id: $0) != nil })
+        if let target { select(presetID: target) }
+    }
+
+    func toggleAB() {
+        activateABSlot(abComparison.active.other)
+    }
+
+    func setTemporaryBypass(_ bypassed: Bool) {
+        guard temporaryBypass != bypassed else { return }
+        temporaryBypass = bypassed
+        engine.apply(composed().configuration)
+    }
+
+    // MARK: Appearance
+
+    func setAppearance(_ appearance: AppearancePreference) {
+        settings.appearance = appearance
+        applyAppearance()
+        persist()
+    }
+
+    func applyAppearance() {
+        switch settings.appearance {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
+    // MARK: Device profiles
+
+    /// Remember `presetID` for a device, applied the next time it becomes the
+    /// output. For the current device it is applied now.
+    func setProfilePreset(deviceUID: String, deviceName: String, presetID: UUID?) {
+        var profile = settings.deviceProfiles[deviceUID]
+            ?? DeviceProfile(deviceUID: deviceUID, deviceName: deviceName)
+        profile.presetID = presetID
+        settings.deviceProfiles[deviceUID] = profile
+        if deviceUID == deviceState.device?.uid, let presetID {
+            select(presetID: presetID)
+        } else {
+            persist()
+        }
+    }
+
+    func forgetProfile(deviceUID: String) {
+        settings.deviceProfiles.removeValue(forKey: deviceUID)
+        persist()
     }
 
     func duplicateSelectedPreset() {
@@ -501,6 +696,14 @@ final class AppModel: ObservableObject {
             modelWasSetManually: override != nil
         )
         availableDevices = SystemAudioDevices.outputDevices()
+
+        if hasHandledFirstDevice {
+            let transition = OutputTransition.classify(
+                previous: previousOutputDevice, current: device, available: availableDevices)
+            if transition != .none { outputNotice = transition.message }
+        }
+        previousOutputDevice = device
+        hasHandledFirstDevice = true
 
         guard let device else {
             settings.eqEnabled = false

@@ -148,9 +148,9 @@ final class MeterLayerView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             for row in rows {
                 row.label.foregroundColor = NSColor.secondaryLabelColor.cgColor
-                row.value.foregroundColor = NSColor.secondaryLabelColor.cgColor
-                row.track.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.5).cgColor
-                row.rms.backgroundColor = NSColor.controlAccentColor.cgColor
+                row.value.foregroundColor = NSColor.tertiaryLabelColor.cgColor
+                row.track.backgroundColor = Theme.dynamicNSColor(dark: 0x15151D, light: 0xEDEDF2).cgColor
+                row.rms.backgroundColor = Theme.accentNS.cgColor
             }
         }
     }
@@ -189,13 +189,18 @@ final class MeterLayerView: NSView {
             row.rms.frame = CGRect(x: 0, y: top + 15, width: width * position(reading.rmsDB), height: 6)
             let peakX = max(0, width * position(reading.peakDB) - 2)
             row.peak.frame = CGRect(x: peakX, y: top + 15, width: 2, height: 6)
-            row.peak.backgroundColor = reading.peakDB > -0.2
-                ? NSColor.systemOrange.cgColor
-                : NSColor.labelColor.withAlphaComponent(0.55).cgColor
+            // Peak tick: the secondary accent normally, amber within 0.2 dB of full
+            // scale. Resolved against the view's own appearance.
+            var peakColour = Theme.accentSecondaryNS.cgColor
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                peakColour = (reading.peakDB > -0.2 ? Theme.warningNS : Theme.accentSecondaryNS).cgColor
+            }
+            row.peak.backgroundColor = peakColour
             row.value.frame = CGRect(x: 0, y: top + 23, width: width, height: 11)
             // The number changes at a readable rate, not at the bars' rate.
             if force || tick % 3 == 0 {
-                let text = isActive ? String(format: "%.1f dBFS peak", reading.peakDB) : "—"
+                let text = !isActive ? "Engine not running"
+                    : (reading.peakDB <= -90 ? "Silence" : String(format: "%.1f dBFS peak", reading.peakDB))
                 if text != row.lastText {
                     row.value.string = text
                     rows[index].lastText = text
@@ -219,12 +224,14 @@ struct ClippingIndicator: View {
     var body: some View {
         HStack(spacing: 5) {
             Circle()
-                .fill(isClipping ? Color.red : Color.secondary.opacity(0.3))
+                .fill(isClipping ? Theme.error : Theme.textTertiary.opacity(0.4))
                 .frame(width: 7, height: 7)
             Text("Clip")
-                .font(.caption2)
-                .foregroundStyle(isClipping ? .primary : .secondary)
+                .font(Theme.Typeface.micro)
+                .foregroundStyle(isClipping ? Theme.error : Theme.textSecondary)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isClipping ? "Clipping detected" : "No clipping")
         .help(isClipping
               ? "A sample exceeded full scale. Lower the preamp, or turn the automatic preamp on."
               : "No sample has exceeded full scale.")

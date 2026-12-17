@@ -200,6 +200,7 @@ struct PresetEditingRuleTests {
         #expect(target.preset.provenance == .user)
         #expect(!target.preset.isBuiltIn)
         #expect(target.preset.id != original.id)
+        #expect(target.preset.notes == "Your edit of “XM5 Reference”.")
         #expect(BuiltInPresets.preset(id: original.id)?.configuration == original.configuration)
         #expect(BuiltInPresets.preset(id: original.id)?.provenance == .measurementBased)
     }

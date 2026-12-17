@@ -9,11 +9,12 @@ struct AuraEQApp: App {
     /// Starting it from a window's `onAppear` meant a login launch with the window
     /// suppressed never equalised at all.
     @ObservedObject private var model = AppModel.shared
+    @ObservedObject private var navigation = NavigationModel.shared
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
         Window("AuraEQ", id: "main") {
-            MainWindowView(model: model)
+            MainWindowView(model: model, navigation: navigation)
                 .alert(
                     "AuraEQ",
                     isPresented: Binding(
@@ -26,21 +27,69 @@ struct AuraEQApp: App {
                     Text(model.alertMessage ?? "")
                 }
         }
-        .windowResizability(.contentSize)
-        .defaultSize(width: 720, height: 760)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 1_240, height: 820)
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .commands { AuraEQCommands(model: model, navigation: navigation) }
 
         MenuBarExtra {
-            MenuBarContentView(model: model)
+            MenuBarPopover(model: model)
         } label: {
-            // The icon reflects state, so the menu bar tells the truth about
-            // whether audio is being processed without having to be opened.
-            Image(systemName: model.engineState == .running
-                  ? "slider.horizontal.3"
-                  : "slider.horizontal.below.rectangle")
+            // The icon tells the truth about whether audio is being processed:
+            // full strength only while equalizing.
+            Image(nsImage: MenuBarIcon.image(active: model.engineStatus.kind == .equalizing))
         }
+        .menuBarExtraStyle(.window)
 
         Settings {
-            SettingsView(model: model)
+            SettingsView(model: model, navigation: navigation)
+        }
+    }
+}
+
+/// Menu bar commands and their keyboard shortcuts.
+struct AuraEQCommands: Commands {
+    @ObservedObject var model: AppModel
+    @ObservedObject var navigation: NavigationModel
+
+    var body: some Commands {
+        CommandGroup(after: .sidebar) {
+            ForEach(Array(NavigationModel.Page.allCases.enumerated()), id: \.element) { index, page in
+                Button(page.title) { navigation.page = page }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+            }
+            Divider()
+            Button(navigation.showInspector ? "Hide Inspector" : "Show Inspector") {
+                navigation.showInspector.toggle()
+            }
+            .keyboardShortcut("i", modifiers: [.command, .option])
+        }
+        CommandMenu("Equalizer") {
+            let unlocked = model.engineStatus.isEqualizerUnlocked
+            Button(model.settings.eqEnabled ? "Turn Equalizer Off" : "Turn Equalizer On") {
+                model.setEQEnabled(!model.settings.eqEnabled)
+            }
+            .keyboardShortcut("e", modifiers: .command)
+            .disabled(!unlocked || !model.engineState.isActive)
+
+            Button("Switch A/B") { model.toggleAB() }
+                .keyboardShortcut("'", modifiers: .command)
+                .disabled(!unlocked)
+
+            Divider()
+
+            Button("Graphic Editor") { navigation.page = .equalizer; navigation.editorMode = .graphic }
+                .keyboardShortcut("g", modifiers: [.command, .option])
+            Button("Parametric Editor") { navigation.page = .equalizer; navigation.editorMode = .parametric }
+                .keyboardShortcut("p", modifiers: [.command, .option])
+
+            Divider()
+
+            Button("Reset Bands") { model.resetGraphicBands() }
+                .keyboardShortcut("r", modifiers: [.command, .option])
+                .disabled(!unlocked || !model.settings.eqEnabled)
+            Button("Reset Preset") { model.revertSelectedPreset() }
+                .disabled(!unlocked || model.selectedPresetSource == nil)
         }
     }
 }
@@ -96,66 +145,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !isDuplicate else { return }
         MainActor.assumeIsolated {
             AppModel.shared.shutDown()
-        }
-    }
-}
-
-/// The menu bar menu.
-struct MenuBarContentView: View {
-    @ObservedObject var model: AppModel
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        // Current device, as a fact rather than a control.
-        Text(model.deviceState.displayName)
-        if let key = model.deviceState.recognisedModelKey,
-           let name = HeadphoneMatcher.modelName(forModelKey: key) {
-            Text("Recognised: \(name)")
-        }
-        Text(stateDescription)
-
-        Divider()
-
-        Toggle("Equaliser", isOn: Binding(
-            get: { model.settings.eqEnabled },
-            set: { model.setEQEnabled($0) }
-        ))
-        .disabled(!model.engineState.isActive)
-
-        Divider()
-
-        ForEach(model.offeredPresets) { preset in
-            Button {
-                model.select(presetID: preset.id)
-            } label: {
-                if preset.id == model.selectedPreset.id {
-                    Label(preset.name, systemImage: "checkmark")
-                } else {
-                    Text(preset.name)
-                }
-            }
-        }
-
-        Divider()
-
-        Button("Open AuraEQ") {
-            openWindow(id: "main")
-            NSApplication.shared.activate(ignoringOtherApps: true)
-        }
-        SettingsLink { Text("Settings…") }
-        Divider()
-        Button("Quit AuraEQ") { NSApplication.shared.terminate(nil) }
-            .keyboardShortcut("q")
-    }
-
-    private var stateDescription: String {
-        switch model.engineState {
-        case .stopped: return "Not processing audio"
-        case .starting: return "Starting…"
-        case .running: return model.engineActivity == .waitingForAudio
-            ? "Ready, waiting for audio" : "Equalising"
-        case .bypassed: return "Bypassed"
-        case .failed(let reason): return "Stopped: \(reason)"
         }
     }
 }

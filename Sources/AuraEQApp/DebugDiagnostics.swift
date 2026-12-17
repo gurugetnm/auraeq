@@ -180,6 +180,45 @@ final class DebugDiagnostics {
             self?.engine.restart()
             self?.write(["event": "command", "command": "restart"])
         }
+        // Interface commands, for screenshots and UI checks. They only change
+        // what is displayed; none of them touches audio or the capture gate.
+        // object: equalizer | presets | devices | settings[:tab]
+        on("page") { [weak self] value in
+            let parts = (value ?? "equalizer").split(separator: ":").map(String.init)
+            let navigation = NavigationModel.shared
+            if let page = NavigationModel.Page(rawValue: parts[0]) { navigation.page = page }
+            if parts.count > 1, let tab = SettingsTab(rawValue: parts[1]) { navigation.settingsTab = tab }
+            self?.write(["event": "command", "command": "page", "argument": value ?? ""])
+        }
+        // object: graphic | parametric
+        on("editor") { value in
+            if let mode = NavigationModel.EditorMode(rawValue: value ?? "") {
+                NavigationModel.shared.editorMode = mode
+            }
+        }
+        on("inspector") { value in NavigationModel.shared.showInspector = value != "off" }
+        // object: system | light | dark. Changes the saved appearance, as the
+        // Appearance setting does.
+        on("appearance") { [weak self] value in
+            guard let model = self?.model, let appearance = AppearancePreference(rawValue: value ?? "") else { return }
+            model.setAppearance(appearance)
+        }
+        // object: permission | verifying | blocked | nodevice | failed | off.
+        // Display only: the real capture gate is unchanged.
+        on("screen") { [weak self] value in
+            guard let model = self?.model else { return }
+            switch value {
+            case "permission": model.previewStatusOverride = .needsPermission
+            case "verifying": model.previewStatusOverride = .verifyingCapture
+            case "blocked": model.previewStatusOverride = .captureBlocked
+            case "nodevice": model.previewStatusOverride = .noOutputDevice
+            case "failed": model.previewStatusOverride = .failed("The output device stopped responding (preview).")
+            default: model.previewStatusOverride = nil
+            }
+        }
+        // object: a notice to show, as a device change would.
+        on("notice") { [weak self] value in self?.model?.outputNotice = value }
+
         // object: a label for the capture's file names.
         on("probe") { [weak self] label in
             self?.captureProbe(label: label ?? "probe")
