@@ -32,6 +32,21 @@ public struct DeviceProfile: Codable, Equatable, Sendable {
     }
 }
 
+/// How the interface chooses between light and dark.
+public enum AppearancePreference: String, Codable, Sendable, CaseIterable {
+    case system
+    case light
+    case dark
+
+    public var displayName: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+}
+
 /// Everything AuraEQ persists, in one serialisable value.
 ///
 /// Versioned from the start: a settings file that cannot say which schema it is
@@ -67,6 +82,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Set once the user has confirmed audio is actually flowing through the tap, so
     /// AuraEQ never engages a muting tap on a Mac where the permission was refused.
     public var audioCapturePermissionConfirmed: Bool
+    /// Light, dark, or follow the system.
+    public var appearance: AppearancePreference
+    /// The preamp the user set by hand, used when the automatic preamp is off.
+    public var manualPreampDB: Double
 
     public init(
         schemaVersion: Int = AppSettings.currentSchemaVersion,
@@ -85,7 +104,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         eqEnabled: Bool = true,
         deviceProfiles: [String: DeviceProfile] = [:],
         userPresets: [Preset] = [],
-        audioCapturePermissionConfirmed: Bool = false
+        audioCapturePermissionConfirmed: Bool = false,
+        appearance: AppearancePreference = .system,
+        manualPreampDB: Double = 0
     ) {
         self.schemaVersion = schemaVersion
         self.launchAtLogin = launchAtLogin
@@ -104,6 +125,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.deviceProfiles = deviceProfiles
         self.userPresets = userPresets
         self.audioCapturePermissionConfirmed = audioCapturePermissionConfirmed
+        self.appearance = appearance
+        self.manualPreampDB = min(max(manualPreampDB.isFinite ? manualPreampDB : 0,
+                                      EQConfiguration.preampRange.lowerBound),
+                                  EQConfiguration.preampRange.upperBound)
     }
 
     public static let `default` = AppSettings()
@@ -147,5 +172,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         deviceProfiles = value(.deviceProfiles, fallback.deviceProfiles)
         userPresets = value(.userPresets, fallback.userPresets)
         audioCapturePermissionConfirmed = value(.audioCapturePermissionConfirmed, fallback.audioCapturePermissionConfirmed)
+        appearance = value(.appearance, fallback.appearance)
+        let preamp = value(.manualPreampDB, fallback.manualPreampDB)
+        manualPreampDB = min(max(preamp.isFinite ? preamp : 0,
+                                 EQConfiguration.preampRange.lowerBound),
+                             EQConfiguration.preampRange.upperBound)
     }
 }

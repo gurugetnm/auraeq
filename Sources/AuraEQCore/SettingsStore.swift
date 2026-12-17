@@ -176,6 +176,26 @@ public struct PresetLibrary: Equatable, Sendable {
         return copy
     }
 
+    /// Presets of one kind, in library order.
+    public func presets(withProvenance provenance: PresetProvenance) -> [Preset] {
+        allPresets.filter { $0.provenance == provenance }
+    }
+
+    /// The preset an edit to `id` should be written to.
+    ///
+    /// A built-in is never edited in place, and neither is a measurement-based
+    /// preset the user imported: changing its numbers would leave a "measured"
+    /// label on values nobody measured. Either is duplicated first, and the copy
+    /// is the user's own (`.user`). Anything else is returned as it is.
+    public mutating func editableTarget(for id: UUID) throws -> (preset: Preset, isNewCopy: Bool) {
+        guard let source = preset(id: id) else { throw MutationError.presetNotFound }
+        if !source.isBuiltIn && source.provenance != .measurementBased {
+            return (source, false)
+        }
+        let copy = add(source.duplicated(named: "\(source.name) (edited)"))
+        return (copy, true)
+    }
+
     @discardableResult
     public mutating func duplicate(id: UUID, named newName: String? = nil) throws -> Preset {
         guard let source = preset(id: id) else { throw MutationError.presetNotFound }
