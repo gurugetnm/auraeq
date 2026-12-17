@@ -44,6 +44,8 @@ BUILD_NUMBER="$(date +%Y%m%d%H%M)"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD_NUMBER/" \
     Resources/Info.plist > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+# The icon is drawn by Scripts/make-icon.swift (no actool without Xcode).
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 echo "==> bundle assembled: $APP"
