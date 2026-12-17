@@ -134,6 +134,9 @@ public final class AudioEngine {
         public var suspendCount: UInt64 = 0
         /// Times processing resumed after such a release.
         public var resumeCount: UInt64 = 0
+        public var silenceGuardCount: UInt64 = 0
+        public var isGuardingSilence: Bool = false
+        public var lastMuteSwitchError: String?
         /// How many of this process's audio objects the current tap excludes.
         /// Must be at least 1 while muting, or AuraEQ would capture itself.
         public var excludedProcessCount: Int?
@@ -217,7 +220,31 @@ public final class AudioEngine {
     private var fastPollUntil: Date = .distantPast
     private var suspendCount: UInt64 = 0
     private var resumeCount: UInt64 = 0
-    private var hasSuspendedSinceStart = false
+    /// The current engine was built by an idle release, so its first IO is a
+    /// resume. Cleared by any other rebuild.
+    private var builtBySuspend = false
+    /// The last failure to change the live tap's mute, for the diagnostics.
+    private var lastMuteSwitchError: String?
+    /// The silence guard has unmuted the tap while IO keeps running; waiting
+    /// for real signal to engage the mute again. See `silenceGuardLocked`.
+    private var isGuardingSilence = false
+    private var guardBaselineNonSilentBlocks: UInt64 = 0
+    private var guardStartedAt = Date.distantPast
+    /// Seconds of digital silence from the tap, while another process is
+    /// running output, before the mute is lifted.
+    private static let silenceGuardAfter: TimeInterval = 2.0
+    private var silenceGuardCount: UInt64 = 0
+    /// Since when the output device has been running for another client while
+    /// this engine still has no IO. Audio is playing and the tap is not given
+    /// it: a refused permission, or the HAL not scheduling us.
+    private var noIOWhileDeviceRunningSince: Date?
+    /// One rebuild has already been tried for the current no-IO episode.
+    private var noIORecoveryAttempted = false
+    /// How long audio may play without reaching the tap before AuraEQ acts.
+    private static let noIOTolerance: TimeInterval = 4
+    /// Called on `halQueue` when audio is playing but AuraEQ cannot capture it
+    /// even after rebuilding. The engine has torn itself down (native audio).
+    public var onCaptureBlocked: (() -> Void)?
     /// Called when the output device changes, so the app can switch profiles.
     public var onOutputDeviceChange: ((AudioDeviceDescriptor?) -> Void)?
 
@@ -313,6 +340,9 @@ public final class AudioEngine {
                 activity: self.activity,
                 suspendCount: self.suspendCount,
                 resumeCount: self.resumeCount,
+                silenceGuardCount: self.silenceGuardCount,
+                isGuardingSilence: self.isGuardingSilence,
+                lastMuteSwitchError: self.lastMuteSwitchError,
                 excludedProcessCount: self.tap?.excludedProcessCount,
                 tapIsMuting: self.tap.map { $0.muteBehaviour == .mutedWhenTapped && self.renderContext.outputEnabled },
                 firstIOLatency: self.firstIOLatency
@@ -664,6 +694,7 @@ public final class AudioEngine {
         guard generation == engageGeneration, let currentTap = tap, currentTap === expectedTap,
               deviceStartedAt == startedAt, state.isActive else { return }
         guard renderContext.renderedFrames > 0 else {
+            if checkNoIOWhileDeviceRunningLocked() { return }
             // Poll quickly just after a start and just after the device starts
             // running for someone; otherwise sleep, with a listener to wake us.
             // A dormant engine then costs one wake-up every few seconds.
@@ -683,22 +714,40 @@ public final class AudioEngine {
             }
             return
         }
-        activity = .resuming
         dormantListener = nil
         dormantListenerSerial &+= 1
         if firstIOLatency == nil { firstIOLatency = Date().timeIntervalSince(startedAt) }
+        noIOWhileDeviceRunningSince = nil
+        noIORecoveryAttempted = false
+        // IO alone is not enough: a tap whose permission was revoked runs IO and
+        // delivers zeros. Engage only on real signal; until then guard, which
+        // keeps the monitor (and the idle release) running.
+        guard renderContext.nonSilentBlocks > 0 else {
+            isGuardingSilence = true
+            guardBaselineNonSilentBlocks = 0
+            guardStartedAt = Date()
+            updateIdleMonitorLocked()
+            waitForSignalLocked(tap: currentTap)
+            return
+        }
+        activity = .resuming
         do {
             // Mute first, then output: the switch costs a gap of a few
             // milliseconds, never a moment of doubled audio.
             try currentTap.setMuteBehaviour(.mutedWhenTapped)
             renderContext.outputEnabled = true
-            if hasSuspendedSinceStart { resumeCount &+= 1 }
+            if builtBySuspend { resumeCount &+= 1 }
+            builtBySuspend = false
+            noIOWhileDeviceRunningSince = nil
+            noIORecoveryAttempted = false
             activity = .processing
             idleTracker.reset()
             updateIdleMonitorLocked()
         } catch {
             // The live switch failed. IO has proven the permission, so rebuilding
-            // with a muting tap from the start is now allowed and safe.
+            // with a muting tap from the start is allowed; the silence guard
+            // still watches it, so a tap delivering only zeros is caught.
+            lastMuteSwitchError = "\(error)"
             teardownLocked()
             _ = startLocked(muting: true, muteFromCreation: true)
             return
@@ -707,6 +756,44 @@ public final class AudioEngine {
     }
 
 
+
+    /// The failure path for a dormant engine: audio is playing on the output
+    /// device, yet no IO reaches the tap. After `noIOTolerance`, rebuild once;
+    /// if that engine is starved too, tear down (system audio is then native,
+    /// as it already was, since a dormant tap is unmuted) and report it.
+    ///
+    /// Without this a revoked permission would leave AuraEQ saying "ready"
+    /// for ever while nothing is equalised. Returns true if it acted.
+    private func checkNoIOWhileDeviceRunningLocked() -> Bool {
+        guard activity == .waitingForAudio, let uid = currentDevice?.uid,
+              let deviceID = SystemAudioDevices.deviceID(forUID: uid) else { return false }
+        var address = HALObject.address(kAudioDevicePropertyDeviceIsRunningSomewhere)
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &running) == noErr,
+              running != 0 else {
+            // Playback stopped: the episode is over, and the next one gets
+            // its own retry.
+            noIOWhileDeviceRunningSince = nil
+            noIORecoveryAttempted = false
+            return false
+        }
+        let since = noIOWhileDeviceRunningSince ?? Date()
+        noIOWhileDeviceRunningSince = since
+        guard Date().timeIntervalSince(since) >= AudioEngine.noIOTolerance else { return false }
+        noIOWhileDeviceRunningSince = nil
+        if !noIORecoveryAttempted {
+            noIORecoveryAttempted = true
+            scheduleRestart(reason: "audio playing but not reaching the tap")
+        } else {
+            noIORecoveryAttempted = false
+            teardownLocked()
+            state = .failed(reason: "AuraEQ is not receiving system audio. "
+                + "Check System Audio Recording in Privacy & Security.")
+            onCaptureBlocked?()
+        }
+        return true
+    }
 
     /// While dormant, wake as soon as the output device starts running for any
     /// client: that is another process starting playback, and our IO follows.
@@ -739,9 +826,11 @@ public final class AudioEngine {
 
     /// Run the idle monitor exactly when it is needed: processing, on an output
     /// the policy covers.
+    /// The monitor runs whenever IO runs with the tap muted, or while the
+    /// silence guard waits: the guard applies to every output, the idle
+    /// release only where its policy does.
     private func updateIdleMonitorLocked() {
-        let isBluetooth = currentDevice?.transport == .bluetooth
-        let wanted = activity == .processing && idlePolicy.applies(toBluetooth: isBluetooth)
+        let wanted = activity == .processing || isGuardingSilence
         if wanted, idleTimer == nil {
             let timer = DispatchSource.makeTimerSource(queue: halQueue)
             timer.schedule(deadline: .now() + AudioEngine.idlePollInterval,
@@ -758,15 +847,82 @@ public final class AudioEngine {
     }
 
     private func idleTickLocked() {
-        guard activity == .processing, let rate = tap?.sampleRate, rate > 0 else { return }
+        guard activity == .processing || isGuardingSilence,
+              let rate = tap?.sampleRate, rate > 0 else { return }
         let silentSeconds = Double(renderContext.consecutiveSilentBlocks)
             * Double(renderContext.lastBlockFrames) / rate
         let inputSilent = silentSeconds >= AudioEngine.idlePollInterval
         let otherAudio = SystemAudioDevices.isAnyProcessRunningOutput(
             excluding: Set(AudioEngine.ownProcessObjectIDs()))
+
+        if activity == .processing, otherAudio,
+           silentSeconds >= AudioEngine.silenceGuardAfter {
+            silenceGuardLocked()
+            return
+        }
+
+        let isBluetooth = currentDevice?.transport == .bluetooth
+        guard idlePolicy.applies(toBluetooth: isBluetooth) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if idleTracker.observe(otherAudioRunning: otherAudio, inputSilent: inputSilent, at: now) {
             suspendLocked()
+        }
+    }
+
+    /// Lift the mute when the tap delivers only digital silence while another
+    /// process is playing.
+    ///
+    /// Measured 2026-12-17: revoking System Audio Recording while AuraEQ runs
+    /// does not stop IO; the tap keeps running and delivers zeros while still
+    /// muting the real audio. The Mac went silent. A player that really sends
+    /// digital silence is indistinguishable, but unmuting it costs nothing,
+    /// so the rule is simply: never hold a mute over silence while something
+    /// else is playing. Real signal re-engages the mute.
+    private func silenceGuardLocked() {
+        guard let currentTap = tap else { return }
+        do {
+            try currentTap.setMuteBehaviour(.unmuted)
+        } catch {
+            // Cannot unmute in place: remove everything, which is native audio.
+            lastMuteSwitchError = "unmute: \(error)"
+            teardownLocked()
+            scheduleRestart(reason: "could not lift the mute")
+            return
+        }
+        renderContext.outputEnabled = false
+        silenceGuardCount &+= 1
+        isGuardingSilence = true
+        guardBaselineNonSilentBlocks = renderContext.nonSilentBlocks
+        guardStartedAt = Date()
+        activity = .waitingForAudio
+        updateIdleMonitorLocked()
+        waitForSignalLocked(tap: currentTap)
+    }
+
+    /// While guarding, engage the mute again as soon as the tap carries signal.
+    private func waitForSignalLocked(tap expectedTap: ProcessTap) {
+        guard isGuardingSilence, let currentTap = tap, currentTap === expectedTap else { return }
+        guard renderContext.nonSilentBlocks > guardBaselineNonSilentBlocks else {
+            // 20 ms at first so a start is caught quickly; then 100 ms, so a
+            // player that streams silence for a long time costs little.
+            let interval = Date().timeIntervalSince(guardStartedAt) < 10 ? 0.02 : 0.1
+            halQueue.asyncAfter(deadline: .now() + interval) { self.waitForSignalLocked(tap: expectedTap) }
+            return
+        }
+        activity = .resuming
+        do {
+            try currentTap.setMuteBehaviour(.mutedWhenTapped)
+            renderContext.outputEnabled = true
+            isGuardingSilence = false
+            if builtBySuspend { resumeCount &+= 1 }
+            builtBySuspend = false
+            activity = .processing
+            idleTracker.reset()
+            updateIdleMonitorLocked()
+        } catch {
+            lastMuteSwitchError = "re-mute: \(error)"
+            teardownLocked()
+            scheduleRestart(reason: "could not engage the mute again")
         }
     }
 
@@ -779,9 +935,10 @@ public final class AudioEngine {
     private func suspendLocked() {
         activity = .suspending
         suspendCount &+= 1
-        hasSuspendedSinceStart = true
         teardownLocked()
-        if case .failure = startLocked(muting: true) {
+        let result = startLocked(muting: true)
+        builtBySuspend = true
+        if case .failure = result {
             activity = .idle
             scheduleRestart(reason: "recover after releasing the output")
         }
@@ -794,6 +951,7 @@ public final class AudioEngine {
     /// freed memory. Each step is independently safe to repeat.
     private func teardownLocked() {
         sampleRateListener = nil
+        isGuardingSilence = false
         dormantListener = nil
         dormantListenerSerial &+= 1
         idleTimer?.cancel()
@@ -890,6 +1048,7 @@ public final class AudioEngine {
     private func scheduleRestart(reason: String) {
         restartWorkItem?.cancel()
         activity = .recovering
+        builtBySuspend = false
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.teardownLocked()

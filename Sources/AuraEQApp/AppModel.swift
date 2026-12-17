@@ -80,6 +80,14 @@ final class AppModel: ObservableObject {
                 + "look at it."
         }
 
+        engine.onCaptureBlocked = { [weak self] in
+            Task { @MainActor in
+                // Shows the permission screen. The confirmation is kept: the
+                // audio check re-establishes capture, and a relaunch tries again.
+                self?.captureBlocked = true
+                self?.debugDiagnostics?.note("capture-blocked", "no IO while audio played")
+            }
+        }
         engine.onActivityChange = { [weak self] activity in
             // The uptime is taken here, on halQueue, so the logged time is when
             // the transition happened rather than when the main actor got to it.
