@@ -1,7 +1,7 @@
 # AuraEQ — working notes
 
 A native macOS system-wide equaliser (SwiftUI + Core Audio), tuned first for the
-Sony WH-1000XM5. Private repository: `gurugetnm/auraeq`.
+Sony WH-1000XM5. Public repository: `gurugetnm/auraeq` (made public 2026-12-18).
 
 **The rules in this file win inside this folder.** The `CLAUDE.md` one level up
 in `~/Documents/Projects/` is about a video production brand and has nothing to
@@ -38,7 +38,7 @@ do with this project — ignore it here.
 6. No sudo, no kernel extensions, no virtual audio drivers, no paid
    dependencies, no cloud. No microphone permission.
 7. Commits: Conventional Commits, small, no Claude co-author attribution, no
-   force-push. Repository stays private until asked otherwise.
+   force-push. The repository is public: never commit secrets, signing material, personal paths or device identifiers.
 
 ## Layout
 
