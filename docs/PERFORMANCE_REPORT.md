@@ -37,13 +37,29 @@ debug diagnostics.
 | 2026-12-17, with limiter | window closed for most of the window, then opened by the user, preset changed, music | 1.83 % (60 s) | 79 MB |
 | 2026-12-17, with limiter | window open, user dragging band sliders, music | 7.79 % (30 s) | 125 MB |
 
+| 2026-12-17, with limiter | window hidden, steady playback, Deep Bass | **0.92 %** (60 s) | 91 MB |
+| 2026-12-17, before the idle release | window hidden, **nothing playing**, IO still running in silence | 0.88 % (60 s) | 87 MB |
+| 2026-12-17, with the idle release | window hidden, nothing playing, engine dormant (no IO, output released) | **0.33 %** (30 s) | 66 MB |
+| 2026-12-17, with the idle release | window visible, nothing playing, engine dormant | 0.55 % (60 s) | 66 MB |
+
+All of these ran with the debug diagnostics on, which writes a JSON line every second
+and reads task and rusage counters; a release build without them should cost less, not
+measured. The 0.88 % idle row is the multipoint bug in numbers: the IO ran in silence
+and held the Bluetooth stream open (docs/RELIABILITY_REPORT.md). With the window
+visible, the level meters redraw at 10 Hz, which is the difference between the last
+two rows.
+
 Dropped blocks were 0 and clip events 0 throughout. In the last run the limiter
 reduced gain by more than 0.1 dB in about 57 % of blocks: the user's edited preset
 had large boosts and the input peaked at −1 dBFS.
 
+**Rapid preset switching** (2026-12-17): 400 preset changes 25 ms apart, with EQ
+toggled off and on every 37th change, on live music. 0 dropped blocks, 0 clips. Six
+probe captures during the switching, run through the click detector, gave a worst
+spike of 1.28 dB, with no block over 3 dB.
+
 **Not yet measured cleanly:**
-- **Idle:** no audio playing, window closed.
-- **Steady playback with the window closed:** the 1.83 % run was interrupted by the user using the app.
+- **Any of the above without debug diagnostics.**
 - **Energy:** an Activity Monitor or `powermetrics` energy-impact reading. `powermetrics` needs sudo, which this project does not use, so this has to be read by hand from Activity Monitor.
 - **Long session:** memory over hours. The footprint rose from 77 to 125 MB while sliders were being dragged. Whether that is SwiftUI caching that levels off or real growth is unknown until a long-session run.
 

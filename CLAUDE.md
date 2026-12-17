@@ -56,15 +56,17 @@ in `AuraEQAudio`.
 
 ## State
 
-104 tests pass (`./Scripts/test.sh`). DSP, presets, corrections, import/export,
-device matching, persistence, the Core Audio capture engine and the SwiftUI app
-are all implemented.
+121 tests pass (`./Scripts/test.sh`). Real audio flows through the tap on this
+Mac with the self-signed identity; presets, bypass, the limiter and Bluetooth
+multipoint release were verified on hardware (`docs/AUDIO_VERIFICATION.md`,
+`docs/RELIABILITY_REPORT.md`, `docs/PERFORMANCE_REPORT.md`).
 
-**No audio has flowed through a real tap yet.** That is the one thing blocking
-Phase 7, and it needs a human: macOS grants the System Audio Recording permission
-only to a signed application bundle. Build with `Scripts/bundle.sh`, open
-`dist/AuraEQ.app`, and run the in-app audio check. Until it passes, the app shows
-the permission screen instead of the equaliser, by design.
+Measured HAL behaviour that the engine now depends on: with nothing playing, a
+started tap + aggregate runs **no IO** and holds no stream open until a process
+plays; once IO runs, AuraEQ's IOProc keeps the device running until it is torn
+down. So the engine always starts unmuted (standby), engages the mute on first IO,
+and rebuilds into standby when the Mac goes idle. No IO is not proof of a refused
+permission.
 
 Two constraints that followed from having no Xcode, both easy to trip over again:
 `@State` is a macro whose plugin ships only with Xcode, so the app uses

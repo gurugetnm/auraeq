@@ -65,36 +65,38 @@ made.
 - Preset create, duplicate, rename, delete, import and export.
 - Launch at login via `SMAppService`, reverting the toggle if registration fails.
 
-## Blocked on you — one step, then the engine can be verified end to end
+### Real audio, verified on hardware (2026-12-16/17)
+- Self-signed "AuraEQ Local Signing" identity in use; the permission survives
+  rebuilds. The System Audio Recording permission is granted and the audio check passed.
+- Every preset measured on live music through the real tap against its designed
+  curve; Flat and bypass bit-identical. See `docs/AUDIO_VERIFICATION.md`.
+- Volume-matched preamp and look-ahead limiter; presets no longer drop loudness.
+- Quit and crash restore system audio (by ear).
+- **Bluetooth multipoint:** AuraEQ releases a Bluetooth output when the Mac goes
+  idle and resumes on its own; tested with the XM5 and a phone. See
+  `docs/RELIABILITY_REPORT.md` for the root cause and results.
+- Launching with nothing playing no longer drops the permission confirmation.
 
-Everything up to the moment audio has to flow is built and tested. The last step
-needs a human, twice:
-
-1. **A stable signing identity.** Run `Scripts/make-cert.sh`; it prints the
-   Keychain Access steps for a free self-signed code-signing certificate named
-   "AuraEQ Local Signing", then re-run it to confirm. `Scripts/bundle.sh` picks it
-   up automatically. Without it the build is signed ad-hoc and macOS asks for the
-   audio permission again after every rebuild.
-2. **The System Audio Recording permission.** Build with `Scripts/bundle.sh`, open
-   `dist/AuraEQ.app`, play something audible, and press "Run the audio check". If
-   macOS prompts, allow it and run the check again.
-
-Until the check passes, the engine deliberately will not mute the tap, so the app
-shows the permission screen instead of the equaliser. Nothing about the DSP,
-presets, device detection or interface depends on this; only the live audio path
-does.
+Debugging aids: `defaults write com.gurugetnm.auraeq AuraEQDebugDiagnostics -bool true`
+writes `~/Library/Logs/AuraEQ/diagnostics.jsonl` (1 Hz state plus lifecycle events)
+and enables `Scripts/debug-command.sh` (preset, eq, restart, probe).
+`Scripts/verify-presets.sh` measures every preset on whatever is playing.
 
 ## Next
 
 ### Phase 7 — Reliability and real measurements
-- [ ] Bluetooth disconnect and reconnect while running.
-- [ ] Default output device changed while running.
-- [ ] Sleep and wake.
+- [x] Bluetooth disconnect and reconnect while running (XM5 off/on).
+- [x] Default output device changed while running (speakers ↔ XM5).
+- [x] Bluetooth multipoint handover with AuraEQ running.
+- [~] Sleep and wake: one sleep while dormant confirmed; sleep while playing
+      reported working but not confirmed in the power log.
+- [ ] Incoming phone call during Mac playback; Apple Music.
 - [ ] Sample-rate change while running.
 - [ ] `coreaudiod` restart (`sudo killall coreaudiod`) — needs your permission.
 - [ ] Measure real round-trip latency with a loopback recording, rather than
       reporting the HAL's own number.
-- [ ] Measure CPU and memory of the running app, not just the DSP kernel.
+- [x] Measure CPU and memory of the running app (`docs/PERFORMANCE_REPORT.md`).
+- [ ] Long session: memory growth over hours.
 - [ ] Battery impact over a listening session.
 
 ### Phase 8 — Packaging and release
