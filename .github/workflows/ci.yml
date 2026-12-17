@@ -45,7 +45,8 @@ jobs:
       - name: Required files are present
         run: |
           set -e
-          for file in README.md LICENSE CHANGELOG.md ROADMAP.md CLAUDE.md \
+          for file in README.md LICENSE CHANGELOG.md ROADMAP.md CLAUDE.md VERSION \
+                      CONTRIBUTING.md SECURITY.md \
                       docs/ARCHITECTURE.md docs/MEASUREMENTS.md \
                       docs/LIMITATIONS.md docs/MANUAL-TESTING.md; do
             test -f "$file" || { echo "missing $file"; exit 1; }
@@ -61,6 +62,6 @@ jobs:
       - name: No signing material committed
         run: |
           set -e
-          if git ls-files | grep -E '\.(p12|cer|mobileprovision)$'; then
+          if git ls-files | grep -E '\.(p12|p8|cer|pem|key|keychain|keychain-db|mobileprovision|provisionprofile)$'; then
             echo "signing material is committed"; exit 1
           fi

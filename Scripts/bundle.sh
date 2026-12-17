@@ -12,7 +12,8 @@ cd "$(dirname "$0")/.."
 
 CONFIGURATION=release
 IDENTITY=""
-VERSION="0.1.0-dev"
+# The single source of the version; --version overrides it for test builds.
+VERSION="$(tr -d '[:space:]' < VERSION)"
 
 while [ $# -gt 0 ]; do
     case "$1" in

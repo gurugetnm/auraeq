@@ -24,8 +24,16 @@ DerivedData/
 
 # Local / secret
 *.p12
+*.p8
 *.cer
+*.pem
+*.key
+*.keychain
+*.keychain-db
+*.certSigningRequest
 *.mobileprovision
+*.provisionprofile
+AuthKey_*
 .env
 .env.local
 Scripts/local-*
