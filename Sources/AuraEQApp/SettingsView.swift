@@ -392,9 +392,12 @@ struct AboutSettings: View {
                             .font(Theme.Typeface.callout)
                             .foregroundStyle(Theme.textSecondary)
                             .textSelection(.enabled)
-                        Text("A system-wide equalizer for macOS.")
+                        Text("Your Sound. Your Rules. A system-wide equalizer for macOS.")
                             .font(Theme.Typeface.callout)
                             .foregroundStyle(Theme.textSecondary)
+                        Text("Developed by Thevindu Guruge")
+                            .font(Theme.Typeface.callout)
+                            .foregroundStyle(Theme.textTertiary)
                     }
                 }
                 .padding(.vertical, Theme.Spacing.s)

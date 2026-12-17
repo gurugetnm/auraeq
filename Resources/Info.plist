@@ -8,6 +8,8 @@
 	<string>AuraEQ</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.gurugetnm.auraeq</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 Thevindu Guruge. MIT licence.</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
