@@ -98,3 +98,32 @@ enumeration. Mechanism: the tap and aggregate are owned by the AuraEQ process, a
 coreaudiod destroys them when that process dies.
 
 Not yet tested: a quit during sleep, or while the output device is changing.
+
+## After the interface redesign (2026-12-18)
+
+`Scripts/verify-presets.sh` on the redesigned build, signed bundle, XM5 over
+Bluetooth at 44.1 kHz, the user's own music playing. The redesign changed no file
+in `AuraEQDSP`, `AuraEQAudio` or `EQComposer`.
+
+| Preset | Mean / worst error vs design (dB), 29 bands |
+|---|---|
+| Flat | bit-identical |
+| XM5 Reference | 0.011 / 0.052 |
+| XM5 Balanced | 0.005 / 0.023 |
+| Hip-Hop | 0.021 / 0.254 |
+| Deep Bass | 0.085 / 0.565 |
+| Clear Vocals | 0.010 / 0.107 |
+| Sinhala Music | 0.009 / 0.085 |
+| Acoustic | 0.003 / 0.031 |
+| Cinema | 0.048 / 0.256 |
+| Late Night | 0.015 / 0.207 |
+| Bypass (EQ off, Deep Bass loaded) | bit-identical |
+
+0 clip events, 0 dropped blocks. The limiter reduced gain by more than 0.1 dB in
+161 blocks over the session, far more than the 4 in the earlier sweep: this music
+peaked near −2 dBFS going in. Deep Bass's worst band is 0.565 dB against 0.25 dB
+earlier, while Hip-Hop's is 0.254 against 0.60, so the worst-band figure moves
+with programme material and limiting rather than in one direction. That reading
+is an inference; the same track was not replayed through the old build to
+compare directly.
+
