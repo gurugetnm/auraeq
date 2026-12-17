@@ -81,14 +81,15 @@ if let current = SystemAudioDevices.defaultOutputDescriptor() {
 
 heading("DSP cost (measured)")
 
-func benchmark(label: String, configuration: EQConfiguration, sampleRate: Double, blockSize: Int) {
+func benchmark(label: String, configuration: EQConfiguration, sampleRate: Double, blockSize: Int,
+               amplitude: Double = 0.25) {
     let kernel = RealtimeEQKernel()
     kernel.prepare(sampleRate: sampleRate, channelCount: 2)
     kernel.setConfiguration(configuration)
     kernel.settle()
 
     var buffers: [[Float]] = (0..<2).map { _ in
-        (0..<blockSize).map { Float(0.25 * sin(2.0 * Double.pi * 440 * Double($0) / sampleRate)) }
+        (0..<blockSize).map { Float(amplitude * sin(2.0 * Double.pi * 440 * Double($0) / sampleRate)) }
     }
     // Warm up, so the first-touch page faults are not in the measurement.
     for _ in 0..<50 { kernel.process(buffers: &buffers) }
@@ -120,8 +121,18 @@ let worstCase = EQConfiguration(
     parametricFilters: BuiltInCorrections.sonyWH1000XM5.filters,
     preampMode: .automatic)
 
-for rate in [48_000.0, 96_000.0] {
+// The limiter only does work when a boost pushes a peak over its threshold, so
+// one case drives it with a near-full-scale signal through a volume-matched
+// boost: the worst the audio thread can see.
+let limiting = EQConfiguration(
+    graphicGainsDB: [6, 6, 6, 6, 6, 6, 6, 6, 6, 6],
+    parametricFilters: BuiltInCorrections.sonyWH1000XM5.filters,
+    preampMode: .volumeMatched)
+
+for rate in [44_100.0, 48_000.0, 96_000.0] {
     for blockSize in [512, 1_024] {
+        benchmark(label: "20 sections, limiting", configuration: limiting,
+                  sampleRate: rate, blockSize: blockSize, amplitude: 0.95)
         benchmark(label: "bypass (flat)", configuration: flat, sampleRate: rate, blockSize: blockSize)
         benchmark(label: "10-band graphic", configuration: tenBand, sampleRate: rate, blockSize: blockSize)
         benchmark(label: "XM5 correction (10 PEQ)", configuration: correction, sampleRate: rate, blockSize: blockSize)
