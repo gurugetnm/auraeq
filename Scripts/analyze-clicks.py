@@ -16,6 +16,11 @@ label = sys.argv[1]; block = int(sys.argv[2]) if len(sys.argv) > 2 else 128
 base = os.path.expanduser(f"~/Library/Logs/AuraEQ/probe-{label}")
 x = np.fromfile(base + ".in.f32", dtype=np.float32).astype(float)
 y = np.fromfile(base + ".out.f32", dtype=np.float32).astype(float)
+# Align for the kernel's constant look-ahead delay, when the probe records it.
+meta = json.load(open(base + ".json")) if os.path.exists(base + ".json") else {}
+delay = int(meta.get("latencyFrames", 0) or 0)
+if delay > 0:
+    x, y = x[:-delay], y[delay:]
 dx, dy = np.diff(x, 2), np.diff(y, 2)
 n = len(dx) // block
 ex = np.sqrt(np.mean(dx[:n*block].reshape(n, block) ** 2, axis=1)) + 1e-9
