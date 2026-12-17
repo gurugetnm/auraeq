@@ -67,6 +67,13 @@ engine and cleared the capture confirmation.
 
   Nothing in the lifecycle runs on the audio thread. The render callback only
   updates counters, as before.
+- **Failed resume → Recovering → Error.** If the output device is running for
+  another client (audio is playing) but the dormant engine has had no IO for 4 s,
+  the engine rebuilds once. If the rebuilt engine is starved too, it tears down
+  (system audio is native, as it already was: a dormant tap is unmuted), reports
+  `failed`, and the app shows the permission screen. This is what a permission
+  revoked while running looks like. Before this, the app would say "ready" for ever
+  while nothing was equalised.
 - **Setting:** Bluetooth multipoint compatibility, on by default, applies to
   Bluetooth outputs. "Release the headphones after" can be 1, 2, 5 or 15 s, or 1 min.
 - **Bug found and fixed while testing:**
@@ -94,13 +101,14 @@ engine and cleared the capture confirmation.
 | XM5 off and on while playing | Fell back to speakers, then returned to the XM5 and processing within ≈ 1 s of reconnecting | Log, and by ear |
 | Phone switch after that reconnect | Switched | By ear; log: paused 587.0 s, released 589.4 s |
 | Mac system sleep while dormant (≈ 4 min, 06:27–06:31) | Everything worked afterwards | `pmset` log, later tests |
-| Sleep while playing (user put the Mac to sleep) | Audio returned EQ'd | By ear. `pmset` shows no system sleep entry for it, so whether the Mac actually entered sleep is not confirmed |
+| Sleep while playing | **Not tested.** The user's attempt left no sleep in `pmset`, and AuraEQ's log has no wall-clock gap then, so the Mac did not sleep. Audio was fine afterwards | `pmset`, log |
 | Dropped blocks, clip events across all of the above | 0, 0 | Log |
+
+| 20 min idle, dormant (06:44–07:04) | XM5 released for 1059 of 1080 s; one Chrome playback in between was processed and released again; resumed normally afterwards | HAL watcher at 1 Hz, log |
 
 **Not tested:**
 - **Apple Music** (skipped this session).
 - **An incoming phone call** (no second line available).
-- **A long idle of many minutes** followed by resume: the longest dormant periods tested were about 30 s of uptime plus the 4-minute sleep.
 - **A `coreaudiod` restart** (needs sudo, which this project does not use).
 
 ### Remaining limitations
@@ -110,7 +118,44 @@ engine and cleared the capture confirmation.
 - **The process check is not per device.** A process playing to another output counts as "audio running". That errs towards keeping the stream, the safe direction.
 - **A release can race a new playback starting** within the same 0.5 s poll. The new engine then wakes about 2 s later and the start plays natively. Safe, but un-equalised for that moment. Seen in automated tests only.
 
-## 2. Earlier reliability results
+## 2. Permission revoked while running (found and fixed 2026-12-17)
+
+**Found.** The user turned AuraEQ off under System Audio Recording while it was
+processing and Spotify was playing. **The Mac went silent.**
+- **Log.** IO kept running and the tap delivered only zeros (−120 dBFS) while
+  still muting Spotify.
+- **What this corrects.** The earlier measurement, "no permission means no IO at
+  all", holds for a tap created without the permission. It does not hold for one
+  that loses it mid-session.
+- **Immediate action.** I quit AuraEQ, the user confirmed audio was back, and the
+  permission was turned on again.
+
+**Fixed (commit a9e8b0d).** Two rules:
+- **Engage only on signal.** The mute engages only when the tap carries real
+  signal, not on the first IO cycle.
+- **Silence guard.** After 2 s of digital silence from the tap while another
+  process is running output, the mute is lifted in place. AuraEQ's output is
+  silenced and the tap unmuted, and real signal engages the mute again. A player
+  that really sends zeros is unmuted too, which costs nothing audible. This runs
+  on every output device, not only Bluetooth.
+
+**Re-tested:**
+
+| Case | Result | How confirmed |
+|---|---|---|
+| Permission revoked; macOS relaunched AuraEQ (a new pid appeared, most likely "Quit & Reopen") | Music audible, un-equalised. AuraEQ got IO with zeros, never engaged the mute, guarded | By ear and log |
+| A player streaming zeros from a cold start | Never muted; released when it stopped | Automated (`afplay` of a silent file) |
+| Zeros while processing, then a tone | Mute lifted 2 s after the signal stopped; re-engaged when the tone started (≈ 20 ms poll); released at the end | Automated, lifecycle log |
+| Revoked live, no relaunch, new build | **Not physically re-tested.** The code path is the same as the zeros-while-processing case above. At worst about 2 s of silence before the guard lifts the mute | — |
+
+**Remaining limitations:**
+- **A revoked permission shows no warning.** AuraEQ says "ready, waiting for
+  audio" while music plays un-equalised. The tap can't tell a revoked permission
+  from a player streaming silence, and a false warning would be worse.
+- **Digital silence inside a track** (≥ 2 s) also lifts the mute. The next sound
+  then plays natively for about one poll interval, then equalised.
+
+## 3. Earlier reliability results
 
 | Test | Result | Date |
 |---|---|---|
@@ -120,10 +165,11 @@ engine and cleared the capture confirmation.
 | Launch with nothing playing | Fixed: the engine waits dormant, keeps the confirmation, and engages when audio starts | 2026-12-17 |
 | 400 rapid preset switches with EQ toggles on live audio | 0 dropped blocks, 0 clips; 6 captures during switching, worst click-detector spike 1.28 dB (none over 3 dB) | 2026-12-17 |
 
-## 3. Still to test
+## 4. Still to test
 - Sample-rate change while running (an app requesting 48 kHz).
 - `coreaudiod` restart.
-- Permission revoked while running.
+- Permission revoked live without a relaunch, on the new build (see section 2).
+- Apple Music; an incoming phone call.
 - Launch at login with nothing playing, end to end through a real login.
 - Several apps playing at once (Spotify and YouTube together).
 - Long session (hours): memory and stability.
