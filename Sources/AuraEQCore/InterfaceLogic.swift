@@ -272,9 +272,11 @@ public struct EngineStatus: Equatable, Sendable {
             case .stopped: kind = .stopped
             case .bypassed, .running:
                 switch input.activity {
-                case .recovering, .resuming, .suspending:
+                case .recovering:
                     kind = .recovering
-                case .waitingForAudio:
+                case .waitingForAudio, .suspending, .resuming:
+                    // Releasing the output when idle, and taking it back, are
+                    // routine (multipoint), not a fault to recover from.
                     kind = input.engine == .bypassed ? .bypassed : .standby
                 case .idle, .processing:
                     kind = input.engine == .bypassed ? .bypassed : .equalizing
